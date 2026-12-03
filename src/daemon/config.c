@@ -21,7 +21,8 @@ void tg_config_defaults(struct tg_config *cfg)
     memset(cfg, 0, sizeof(*cfg));
     strcpy(cfg->target_parent, "/sys/fs/cgroup/system.slice");
     /* 컨테이너 런타임의 cgroup 이름(도커, podman, containerd, cri-o의 systemd 드라이버). 임시, VM에서 확인 필요 */
-    strcpy(cfg->target_match, "docker-*.scope,libpod-*.scope,cri-containerd-*.scope,crio-*.scope");
+    /* Kubernetes는 범위 밖이라 그 런타임 이름은 넣지 않는다(docs/design/process-kill.md 3절) */
+    strcpy(cfg->target_match, "docker-*.scope,libpod-*.scope");
     cfg->trigger_stall_us = 150000;
     cfg->trigger_window_us = 1000000;
     cfg->full_pct = 10; /* 임시 초기값. 정상 버스트 실험으로 조정한다 */
