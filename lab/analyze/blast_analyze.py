@@ -8,8 +8,10 @@ VM 밖 시계와 VM 시계를 서로 맞추지 않는다. WSL 시계가 실행 �
 VM 밖(부하 생성기 기록, requests.tsv)
   정상 응답      성공했고 1초 안에 끝난 요청(평소 약 0.22초)
   요청 멈춤      기준 구간 뒤 처음으로 정상이 아닌(실패했거나 1초 넘게 걸린) 요청의 시작
-  복구          요청 멈춤 뒤 처음으로 5번 연속 정상 응답한 요청들 중 첫 요청의 시작(M4의 SSH 해소 정의와 같은 방식)
-  불능 구간      요청 멈춤부터 복구까지
+  불능 시간      기준 구간 뒤를 요청 시작 시각으로 1초 칸으로 나눴을 때, 정상 응답이 절반 미만인 칸의 수(초).
+                구간의 시작·끝을 찾지 않고 나쁜 초만 센다. 앞의 정의(요청 멈춤 뒤 처음 5연속 정상까지)는
+                스래싱 초반의 느린 요청 하나에 걸려 0.1초로 무너지거나, 늦게 섞인 느린 응답에 늘어나서 바꿨다.
+  복구          마지막 나쁜 칸이 끝난 뒤의 첫 정상 응답
   실패 / 느린 성공  요청 멈춤 이후 실패한 요청 수 / 성공했지만 1초 이상 걸린 요청 수
   살아남은 워커  요청 멈춤 전에 응답한 워커 식별자 중 복구 뒤에도 응답한 것의 수
 
@@ -31,7 +33,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from m4_analyze import parse_daemon_log  # noqa: E402
 
 NORMAL_LATENCY_NS = 1_000_000_000  # 평소 응답은 약 0.22초
-RECOVER_RUN = 5
 
 
 def _read(path):
@@ -86,18 +87,24 @@ def client_side(reqs, baseline_sec):
     tags_before = {r["detail"] for r in before if r["outcome"] == "ok"}
     if i0 is None:
         return {"status": "no_stall", "requests": len(reqs)}
-    rec_i, run = None, 0
-    for j in range(i0, len(reqs)):
-        run = run + 1 if is_normal(reqs[j]) else 0
-        if run == RECOVER_RUN:
-            rec_i = j - RECOVER_RUN + 1
-            break
+    # 요청 시작 시각으로 1초 칸을 나눈다. 부하 생성기는 정해진 시각마다 요청을 보내므로 멈춘 동안에도 칸이 빈다.
+    slots = {}
+    for r in reqs:
+        if r["start"] < begin:
+            continue
+        k = (r["start"] - reqs[0]["start"]) // 1_000_000_000
+        n, ok = slots.get(k, (0, 0))
+        slots[k] = (n + 1, ok + is_normal(r))
+    bad_slots = sorted(k for k, (n, ok) in slots.items() if ok * 2 < n)
+    # 복구: 마지막 나쁜 칸이 끝난 뒤. 그 뒤로 정상 응답이 하나도 없으면 복구하지 못한 것으로 본다.
+    rec_ns = reqs[0]["start"] + ((bad_slots[-1] + 1) * 1_000_000_000 if bad_slots else 0)
+    rec_i = next((j for j in range(i0, len(reqs)) if reqs[j]["start"] >= rec_ns and is_normal(reqs[j])), None)
     after = reqs[i0:]
     ok_after = [r for r in after if r["outcome"] == "ok"]
     res = {
         "status": "recovered" if rec_i is not None else "not_recovered",
         "requests": len(reqs),
-        "unavailable_s": None if rec_i is None else round((reqs[rec_i]["start"] - reqs[i0]["start"]) / 1e9, 1),
+        "unavailable_s": len(bad_slots),
         "failed": sum(1 for r in after if r["outcome"] != "ok"),
         "failed_by_outcome": {},
         "slow_ok": sum(1 for r in ok_after if not is_normal(r)),
@@ -202,7 +209,7 @@ def text_summary(res):
     if c.get("status") not in ("recovered", "not_recovered"):
         return f"요청 멈춤 없음 또는 기록 없음: {c}"
     lines = [
-        f"[{res['mode']}] 불능 구간 {c['unavailable_s']}초 ({c['status']}), 실패 {c['failed']}개 {c['failed_by_outcome']}, "
+        f"[{res['mode']}] 불능 시간 {c['unavailable_s']}초 ({c['status']}), 실패 {c['failed']}개 {c['failed_by_outcome']}, "
         f"느린 성공 {c['slow_ok']}개(최대 {c['max_ok_latency_s']}초), 살아남은 워커 {c.get('workers_survived')}/{c['workers_before']}",
         f"VM 안: 결정 {v.get('decisions')}회, Docker die {v.get('die_after_decision_s')}초 뒤, "
         f"재시작 {v.get('restart_after_decision_s')}초 뒤, 감시기 종료 {v.get('kill_after_decision_s')}초 뒤",
