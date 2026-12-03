@@ -24,6 +24,7 @@ VM 안(데몬 로그, Docker 이벤트, 감시기 기록)
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -112,16 +113,57 @@ def client_side(reqs, baseline_sec):
     return res
 
 
+_KV_RE = re.compile(r"(\w+)=(\S+)")
+
+
+def kill_lines(text):
+    """데몬 로그의 `judge kill` 줄마다 key=value 전부(scope, why, pid, share_x100, pick_us 등)를 순서대로 돌려준다."""
+    out = []
+    for line in (text or "").splitlines():
+        i = line.find("judge kill")
+        if i >= 0:
+            out.append(dict(_KV_RE.findall(line[i:])))
+    return out
+
+
+def culprit_pid(d):
+    """하네스가 무거운 요청 20초 뒤 기록한 원인 워커(RSS가 가장 큰 워커). 없으면 None."""
+    m = re.search(r"culprit=(\d+)", _read(os.path.join(d, "culprit.txt")) or "")
+    return int(m.group(1)) if m else None
+
+
+def daemon_choice(d):
+    """데몬의 첫 종료 결정과 그 뒤 결정들(프로세스 단위 종료 검증용)."""
+    lines = kill_lines(_read(os.path.join(d, "daemon.log")))
+    if not lines:
+        return {}
+    first = lines[0]
+    res = {
+        "first_scope": first.get("scope"),
+        "first_why": first.get("why"),
+        "first_pid": int(first["pid"]) if "pid" in first else None,
+        "first_share_x100": int(first["share_x100"]) if "share_x100" in first else None,
+        "first_nproc": int(first["nproc"]) if "nproc" in first else None,
+        "pick_us": [int(k["pick_us"]) for k in lines if "pick_us" in k],
+        "scopes": [f"{k.get('scope')}/{k.get('why', '-')}" for k in lines],
+    }
+    cp = culprit_pid(d)
+    res["culprit_pid"] = cp
+    res["pid_match"] = None if cp is None or res["first_pid"] is None else res["first_pid"] == cp
+    return res
+
+
 def vm_side(d, mode):
     """VM 안 지표. VM 시계 안에서만 계산한다."""
     dlog = parse_daemon_log(_read(os.path.join(d, "daemon.log")), 0)
     want_dry = mode == "worker"
     decisions = [k for k in dlog["kills"] if k["dry_run"] == want_dry]
     res = {"decisions": len(decisions), "cands": [k["cand"] for k in decisions]}
+    res.update(daemon_choice(d))
     if not decisions:
         return res
     t_dec = decisions[0]["t_ns"]
-    if mode == "cgroup":
+    if mode in ("cgroup", "process"):
         ev = load_docker_events(os.path.join(d, "docker_events.txt"))
         die = next((t for t, a in ev if a == "die" and t >= t_dec), None)
         start = next((t for t, a in ev if a == "start" and die is not None and t >= die), None)
@@ -166,6 +208,11 @@ def text_summary(res):
         f"재시작 {v.get('restart_after_decision_s')}초 뒤, 감시기 종료 {v.get('kill_after_decision_s')}초 뒤",
         f"무거운 요청 curl_rc={res.get('export_curl_rc')}, 컨테이너 {res.get('app_state')}, 커널 OOM 종료 {res.get('kernel_oom_kills')}건",
     ]
+    if v.get("first_scope"):
+        lines.append(
+            f"데몬 결정: {v.get('scopes')}, 고른 PID {v.get('first_pid')}(몫 {v.get('first_share_x100')}/10000, "
+            f"프로세스 {v.get('first_nproc')}개) / 원인 워커 {v.get('culprit_pid')} -> 일치 {v.get('pid_match')}, "
+            f"읽기 시간 {v.get('pick_us')} us")
     return "\n".join(lines)
 
 

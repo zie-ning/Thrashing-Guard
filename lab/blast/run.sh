@@ -2,10 +2,12 @@
 # 피해 범위 실험 1회: cgroup 단위 종료가 같은 컨테이너의 정상 워커에 주는 피해를 잰다.
 #
 # 종료 방식(--mode)
-#   cgroup  데몬이 실제 종료 모드로 컨테이너 cgroup 전체를 종료한다(지금의 동작)
+#   cgroup  데몬이 실제 종료 모드(kill_scope=cgroup)로 컨테이너 cgroup 전체를 종료한다(이전 동작)
+#   process 데몬이 실제 종료 모드(kill_scope=process)로 원인 프로세스 하나만 종료한다(확실하지 않으면 통째)
 #   worker  비교군. 데몬은 dry-run으로 결정만 하고, VM 안 감시기(oracle_kill)가 그 결정이 로그에 찍히는
 #           즉시 원인 워커 PID 하나만 SIGKILL한다. 원인 워커는 무거운 요청 20초 뒤 RSS가 가장 큰 워커로
-#           하네스가 미리 정해 둔다. 원인을 완벽하게 골랐다고 가정한 결과이므로 이득의 상한이다
+#           하네스가 미리 정해 둔다. 원인을 완벽하게 골랐다고 가정한 결과이므로 이득의 상한이다.
+#           데몬은 kill_scope=process라 dry-run 로그에 자기가 고른 PID와 읽기 시간을 남긴다(하네스의 원인과 비교)
 #
 #   VM 새로 켜기 → 앱 컨테이너(gunicorn 마스터 1 + 워커 4, --restart=always) → 회수 불가 메모리 고정
 #   → 데몬(실제 종료) → 부하 생성기(VM 밖, 초당 N개) → 기준 구간 → 무거운 요청 1개(/export)
@@ -16,7 +18,7 @@
 # 디스크 처리량(10.9 MB/s)과 회수 불가 메모리(43 MiB)는 M4와 같다.
 #
 # 사용법: lab/blast/run.sh [옵션]
-#   --mode MODE        cgroup | worker (기본 cgroup)
+#   --mode MODE        cgroup | process | worker (기본 cgroup)
 #   --id NAME          실행 이름 (기본 <mode>-kill)
 #   --out DIR          결과 디렉터리 (기본 results/blast/<날짜>/<id>)
 #   --size-mib N       무거운 요청이 늘릴 메모리 (기본 650)
@@ -64,7 +66,7 @@ for v in SIZE_MIB RATE_MIB REQ_RATE BASELINE_SEC OBSERVE_SEC PIN_MIB; do
     [[ "${!v}" =~ ^[0-9]+$ ]] || { echo "$v 는 0 이상의 정수여야 한다: ${!v}" >&2; exit 2; }
 done
 [ "$OBSERVE_SEC" -gt 60 ] || { echo "--observe-sec는 60보다 커야 한다" >&2; exit 2; }
-case "$MODE" in cgroup|worker) ;; *) echo "--mode는 cgroup 또는 worker" >&2; exit 2 ;; esac
+case "$MODE" in cgroup|process|worker) ;; *) echo "--mode는 cgroup, process, worker 중 하나" >&2; exit 2 ;; esac
 ID="${ID:-$MODE-kill}"
 [[ "$ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "--id에는 영문, 숫자, . _ - 만 쓴다" >&2; exit 2; }
 [ -f "$IMAGE_TAR" ] || { echo "앱 이미지가 없다: $IMAGE_TAR (lab/blast/build-image.sh 먼저)" >&2; exit 1; }
@@ -130,14 +132,15 @@ if [ "$PIN_MIB" -gt 0 ]; then
     vm_run 30 "sudo systemd-run -q --unit=tg-pin /tmp/tg-load pin --size-mib $PIN_MIB --duration $((BASELINE_SEC + OBSERVE_SEC + 600))"
 fi
 
-# 데몬. 후보는 컨테이너 cgroup뿐이다(기본 이름 규칙). cgroup 모드는 실제 종료, worker 모드는 dry-run이며
+# 데몬. 후보는 컨테이너 cgroup뿐이다(기본 이름 규칙). cgroup·process 모드는 실제 종료, worker 모드는 dry-run이며
 # 감시기가 읽도록 로그를 tmpfs 파일에 쓴다(디스크를 거치지 않아 스래싱 중에도 바로 읽힌다).
-if [ "$MODE" = cgroup ]; then
+if [ "$MODE" != worker ]; then
     DAEMON_FLAG=--no-dry-run
     DAEMON_LOG_CMD='sudo journalctl -u thrash-guard --no-pager -o cat 2>/dev/null'
-    vm_run 30 'sudo install -d /etc/thrash-guard && sudo tee /etc/thrash-guard/thrash-guard.conf >/dev/null' <<'EOF'
+    vm_run 30 'sudo install -d /etc/thrash-guard && sudo tee /etc/thrash-guard/thrash-guard.conf >/dev/null' <<EOF
 target_parent = /sys/fs/cgroup/system.slice
 target_match = docker-*.scope
+kill_scope = $MODE
 EOF
 else
     DAEMON_FLAG=--dry-run
@@ -145,6 +148,7 @@ else
     vm_run 30 'sudo install -d /etc/thrash-guard && sudo tee /etc/thrash-guard/thrash-guard.conf >/dev/null' <<'EOF'
 target_parent = /sys/fs/cgroup/system.slice
 target_match = docker-*.scope
+kill_scope = process
 log_path = /dev/shm/tg.log
 EOF
     vm_scp "$OUT/oracle_kill" /tmp/
@@ -195,9 +199,8 @@ log "무거운 요청 시작: ${SIZE_MIB} MiB, 초당 ${RATE_MIB} MiB"
     printf 'start_unix_ns\tend_unix_ns\tcurl_rc\tbody\n%s\t%s\t%s\t%s\n' "$s" "$(date +%s%N)" "$rc" "$body"
 ) >"$OUT/export.tsv" &
 pids+=($!)
-
-# worker 모드: 무거운 요청을 맡은 워커를 정해 감시기에 알린다. 20초 뒤면 그 워커만 약 80 MiB 커져 있다.
-if [ "$MODE" = worker ]; then
+# worker·process 모드: 무거운 요청을 맡은 워커를 기록한다(worker는 감시기에도 알린다). 20초 뒤면 그 워커만 약 80 MiB 커져 있다.
+if [ "$MODE" != cgroup ]; then
     sleep "$CULPRIT_DELAY_SEC"
     vm_run 30 'bash -s' >"$OUT/culprit.txt" <<'EOF'
 cid=$(sudo docker inspect -f '{{.Id}}' app)
@@ -225,12 +228,13 @@ json.dump({
     "io_limit": {"iops": int(e["IO_IOPS"]), "bytes_per_sec": int(e["IO_BPS"])},
     "app": {"image": "tg-gunicorn:1", "workers": 4, "worker_class": "sync", "timeout_sec": 600,
             "restart": "always"},
-    "daemon": {"mode": "kill" if e["MODE"] == "cgroup" else "dry", "target_match": "docker-*.scope"},
+    "daemon": {"mode": "dry" if e["MODE"] == "worker" else "kill", "target_match": "docker-*.scope",
+               "kill_scope": "cgroup" if e["MODE"] == "cgroup" else "process"},
     "export_start_unix_ns": int(e["EXPORT_START_NS"]), "guest_clock_offset_ns": int(e["OFFSET_NS"]),
 }, open(sys.argv[1], "w"), ensure_ascii=False, indent=2)
 EOF
 
-if [ "$MODE" = worker ]; then
+if [ "$MODE" != cgroup ]; then
     log "관찰 $((OBSERVE_SEC - CULPRIT_DELAY_SEC))초"
     sleep $((OBSERVE_SEC - CULPRIT_DELAY_SEC))
 else
@@ -260,7 +264,7 @@ if [ "$reachable" = 1 ]; then
     fetch daemon.log "$DAEMON_LOG_CMD"
     # 실행 끝의 시계 차이. 시작 값과 비교해 VM과 VM 밖 시계가 얼마나 벌어졌는지 남긴다(분석은 시작 값을 쓴다).
     echo "{\"start_ns\": $OFFSET_NS, \"end_ns\": $(clock_offset_ns 2>/dev/null || echo null)}" >"$OUT/clock_offset.json"
-    [ "$MODE" = cgroup ] || fetch oracle.txt 'cat /dev/shm/oracle.txt 2>/dev/null; systemctl show tg-oracle -p ActiveState -p Result'
+    [ "$MODE" != worker ] || fetch oracle.txt 'cat /dev/shm/oracle.txt 2>/dev/null; systemctl show tg-oracle -p ActiveState -p Result'
     fetch dmesg_oom.txt 'sudo dmesg | grep -a -i -E "out of memory|oom-kill|killed process" || true'
     fetch docker_events.txt "sudo docker events --since $since --until \$(date +%s) --filter container=app --format '{{.TimeNano}} {{.Action}}'"
     fetch app_logs.txt 'sudo docker logs -t app 2>&1 | tail -n 200'
