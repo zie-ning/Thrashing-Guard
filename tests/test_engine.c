@@ -778,6 +778,40 @@ static bool alive(pid_t p)
     return w == 0;
 }
 
+/*
+ * 확인 중인 cgroup과 이름은 같아도 다른 인스턴스(다시 만들어짐)이거나 처음 신원을 읽지 못했으면 확대하지 않는다.
+ * 그 후보는 일반 후보처럼 처리된다(여기서는 남은 프로세스가 메인뿐이라 why=main으로 통째 종료).
+ */
+static void test_process_no_escalate_unknown_instance(void)
+{
+    for (int variant = 0; variant < 2; variant++) {
+        pid_t main_pid = spawn_sleeper();
+        pid_t big = spawn_sleeper();
+        int status = 0;
+
+        env_up_with(false);
+        setup_workers(main_pid, big, 300000, 0, 0);
+        tg_engine_trigger(&eng, now_ns);
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+        TG_CHECK(wait_exit(big, &status));
+        forget(big);
+        TG_CHECK(eng.confirm.active);
+        TG_CHECK(eng.confirm.have_id);
+        if (variant == 0)
+            eng.confirm.ino ^= 1; /* 같은 이름으로 다시 만들어진 cgroup을 흉내 낸다 */
+        else
+            eng.confirm.have_id = false; /* 처음 신원을 읽지 못한 경우 */
+
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.escalations, 0);
+        env_down();
+        TG_CHECK(strstr(logbuf, "why=escalate") == NULL);
+        TG_CHECK(strstr(logbuf, "scope=cgroup why=main") != NULL);
+        reap(main_pid);
+    }
+}
+
 /* 워커 하나만 죽이고, 그래도 스래싱이면 같은 cgroup을 쿨다운 없이 통째로 확대한다. 정책에는 1회만 센다 */
 static void test_process_kill_then_escalate(void)
 {
@@ -960,6 +994,7 @@ int main(void)
     TG_RUN(test_loop_trigger_then_stop);
     TG_RUN(test_trigger_open_failure);
     TG_RUN(test_process_kill_then_escalate);
+    TG_RUN(test_process_no_escalate_unknown_instance);
     TG_RUN(test_process_kill_then_calm);
     TG_RUN(test_process_not_dominant_kills_whole);
     TG_RUN(test_process_dry_run);
