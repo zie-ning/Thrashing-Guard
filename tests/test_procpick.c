@@ -465,6 +465,12 @@ static void test_errors_and_budget(void)
 
     pick("cand", 0, &r);
     TG_CHECK(r.verdict == TG_PICK_TIMEOUT);
+    /* 읽을 프로세스가 없어도 예산을 넘겼으면 NO_PROCESS가 아니라 TIMEOUT이다 */
+    mk_cg("empty", "");
+    pick("empty", 0, &r);
+    TG_CHECK(r.verdict == TG_PICK_TIMEOUT);
+    pick("empty", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_NO_PROCESS);
     TG_CHECK(r.pidfd == -1);
 
     mk_cg("cand", "12x\n");

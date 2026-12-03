@@ -663,20 +663,15 @@ static void test_trigger_open_failure(void)
 
 static char fake_proc[128];
 
-static pid_t spawn_sleeper(void)
-{
-    pid_t p = fork();
+/* 아직 거두지 않은 자식. fork가 실패하면 이것들을 정리하고 끝낸다 */
+#define MAX_SPAWNED 8
+static pid_t spawned[MAX_SPAWNED];
 
-    if (p == 0) {
-        pause();
-        _exit(0);
-    }
-    if (p < 0) {
-        /* -1을 넘기면 reap의 kill(-1)이 다른 프로세스까지 죽인다. 더 진행하지 않는다 */
-        perror("fork");
-        exit(1);
-    }
-    return p;
+static void forget(pid_t p)
+{
+    for (int i = 0; i < MAX_SPAWNED; i++)
+        if (spawned[i] == p)
+            spawned[i] = 0;
 }
 
 static void reap(pid_t p)
@@ -685,6 +680,34 @@ static void reap(pid_t p)
         return;
     kill(p, SIGKILL);
     waitpid(p, NULL, 0);
+    forget(p);
+}
+
+static pid_t spawn_sleeper(void)
+{
+    pid_t p = fork();
+    int slot = -1;
+
+    if (p == 0) {
+        pause();
+        _exit(0);
+    }
+    for (int i = 0; i < MAX_SPAWNED && p > 0; i++) {
+        if (spawned[i] == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        /* -1을 넘기면 reap의 kill(-1)이 다른 프로세스까지 죽인다. 이미 띄운 자식을 거두고 끝낸다 */
+        perror("spawn_sleeper");
+        reap(p);
+        for (int i = 0; i < MAX_SPAWNED; i++)
+            reap(spawned[i]);
+        exit(1);
+    }
+    spawned[slot] = p;
+    return p;
 }
 
 /* 자식이 끝나기를 최대 5초 기다린다. 끝나지 않으면 직접 죽여 거두고 false(테스트가 멈추지 않게 한다) */
@@ -748,7 +771,11 @@ static void setup_workers(pid_t main_pid, pid_t big, long big_kib, pid_t other, 
 
 static bool alive(pid_t p)
 {
-    return waitpid(p, NULL, WNOHANG) == 0;
+    pid_t w = waitpid(p, NULL, WNOHANG);
+
+    if (w == p)
+        forget(p); /* 이미 거뒀다 */
+    return w == 0;
 }
 
 /* 워커 하나만 죽이고, 그래도 스래싱이면 같은 cgroup을 쿨다운 없이 통째로 확대한다. 정책에는 1회만 센다 */
@@ -767,6 +794,7 @@ static void test_process_kill_then_escalate(void)
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
     TG_CHECK(wait_exit(big, &status));
+    forget(big);
     TG_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     TG_CHECK(alive(main_pid));
     read_kill("A", a, sizeof(a));

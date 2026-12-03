@@ -532,6 +532,9 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, c
     out->ppid = w.top_ppid;
     out->anon_kib = w.top_anon;
 
+    /* 순회를 마친 시각이 예산을 넘었으면 어떤 판정도 내리지 않는다(빈 cgroup 포함) */
+    if (r == WALK_OK && tg_now_ns() >= w.deadline_ns)
+        r = WALK_TIMEOUT;
     if (r != WALK_OK) {
         if (w.top_fd >= 0)
             close(w.top_fd);
@@ -545,6 +548,11 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, c
 
     /* ③ 부모가 후보 밖이면 컨테이너의 PID 1이나 서비스의 주 프로세스다 */
     r = parent_inside(&w);
+    if (tg_now_ns() >= w.deadline_ns) {
+        close(w.top_fd);
+        finish(out, TG_PICK_TIMEOUT, start);
+        return;
+    }
     if (r <= 0) {
         close(w.top_fd);
         if (r < 0)

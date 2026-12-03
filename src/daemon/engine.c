@@ -253,7 +253,7 @@ static void confirm_start(struct tg_engine *e, const char *name, const struct tg
 
 /*
  * 이 후보가 확인 중인 cgroup과 같은 인스턴스인가. 이름이 같아도 그 사이 지워졌다가 다시 만들어졌으면
- * 다른 cgroup이다. 신원을 읽지 못했으면 이름만으로 판단한다.
+ * 다른 cgroup이다. 처음 신원을 읽지 못했으면 같다고 보지 않는다.
  */
 static bool confirm_same(const struct tg_engine *e, const char *name, const struct tg_target *tgt)
 {
@@ -262,12 +262,35 @@ static bool confirm_same(const struct tg_engine *e, const char *name, const stru
     if (strcmp(e->confirm.name, name) != 0)
         return false;
     if (!e->confirm.have_id)
-        return true;
+        return false; /* 신원을 모르면 다시 만들어진 cgroup일 수 있으므로 확대하지 않는다 */
     if (tgt == NULL || tgt->current_fd < 0 || fstat(tgt->current_fd, &st) != 0)
         return false;
     return (uint64_t)st.st_dev == e->confirm.dev && (uint64_t)st.st_ino == e->confirm.ino;
 }
 
+
+/* 확인 중인 하나 종료를 기록했다고 치고 시간당 상한만 본다(쿨다운은 보지 않는다) */
+static bool over_hourly_with_confirm(const struct tg_engine *e, uint64_t now_ns)
+{
+    struct tg_policy p = e->policy;
+
+    p.cooldown_sec = 0;
+    tg_policy_record_kill(&p, e->confirm.kill_ns);
+    return tg_policy_check(&p, now_ns) == TG_POLICY_HOURLY_LIMIT;
+}
+
+static void log_hourly_hold(struct tg_engine *e, const char *name)
+{
+    struct tg_buf b;
+
+    if (!log_start(e, TG_LOG_INFO, &b))
+        return;
+    tg_buf_str(&b, "judge skip");
+    tg_buf_kv_str(&b, "reason", tg_policy_verdict_name(TG_POLICY_HOURLY_LIMIT));
+    tg_buf_kv_str(&b, "cand", name);
+    tg_buf_kv_str(&b, "confirming", e->confirm.name);
+    tg_log_end(e->log, &b);
+}
 
 /* cgroup을 통째로 종료한다(또는 dry-run의 가상 종료). 성공하면 0, 실패 시 음수 errno. */
 static int kill_whole(struct tg_engine *e, const struct tg_targets *t, const struct tg_decision *d,
@@ -318,7 +341,8 @@ enum try_result {
  * 보호 프로세스가 섞인 후보(cand_single_only)는 통째로 갈 자리에서 대신 건너뛴다.
  */
 static enum try_result try_candidate(struct tg_engine *e, const struct tg_targets *t,
-                                     const struct tg_decision *d, bool confirming, int *rc)
+                                     const struct tg_decision *d, bool confirming, uint64_t now_ns,
+                                     int *rc)
 {
     const char *name = e->sbuf.cand[d->cand_index].name;
     const struct tg_target *tgt = tg_targets_find(t, name);
@@ -339,6 +363,15 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
         e->st.escalations++;
         *rc = kill_whole(e, t, d, name, "escalate", NULL);
         return TRY_ESCALATED;
+    }
+
+    /*
+     * 확인 중에 다른 cgroup을 고르는 것은 쿨다운 없이 허용하지만(5절 ⑤), 시간당 상한은 아직 기록 전인
+     * 앞의 하나 종료까지 넣어 지킨다.
+     */
+    if (confirming && over_hourly_with_confirm(e, now_ns)) {
+        log_hourly_hold(e, name);
+        return TRY_SKIP;
     }
 
     if (e->cfg->kill_scope != TG_SCOPE_PROCESS || e->proc_fd < 0 ||
@@ -407,7 +440,7 @@ static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct 
     for (;;) {
         const char *name = e->sbuf.cand[d->cand_index].name;
         int rc = 0;
-        enum try_result r = try_candidate(e, t, d, confirming, &rc);
+        enum try_result r = try_candidate(e, t, d, confirming, now_ns, &rc);
 
         switch (r) {
         case TRY_SKIP:
