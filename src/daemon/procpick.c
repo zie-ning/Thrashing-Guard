@@ -15,6 +15,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "killer.h"
 #include "mono.h"
 
 #ifndef SYS_pidfd_open
@@ -455,7 +456,7 @@ static void finish(struct tg_pick *out, enum tg_pick_verdict v, uint64_t start_n
     out->elapsed_ns = tg_now_ns() - start_ns;
 }
 
-void tg_pick_process(int proc_fd, int parent_fd, const char *name, const char *cg_path,
+void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, const char *cg_path,
                      uint64_t budget_ns, struct tg_pick *out)
 {
     uint64_t start = tg_now_ns();
@@ -485,6 +486,17 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, const char *c
         out->err = errno;
         finish(out, TG_PICK_INCOMPLETE, start);
         return;
+    }
+
+    /* 샘플링한 cgroup과 같은 인스턴스인지 확인한다(같은 이름으로 다시 만들어진 경우 방지) */
+    if (ref_fd >= 0) {
+        r = tg_cgroup_same(dfd, ref_fd);
+        if (r != 0) {
+            close(dfd);
+            out->err = -r;
+            finish(out, TG_PICK_INCOMPLETE, start);
+            return;
+        }
     }
 
     /* ① 운영자가 통째 종료를 원한다고 밝혀 두었다 */
@@ -529,6 +541,13 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, const char *c
     if (w.top_anon == 0 || w.top_anon * 100 < out->total_kib * TG_PICK_SHARE_PCT) {
         close(w.top_fd);
         finish(out, TG_PICK_NOT_DOMINANT, start);
+        return;
+    }
+
+    /* 마지막 프로세스를 읽는 동안 예산을 넘겼을 수 있다. 예산 안에 끝난 판정만 쓴다 */
+    if (tg_now_ns() >= w.deadline_ns) {
+        close(w.top_fd);
+        finish(out, TG_PICK_TIMEOUT, start);
         return;
     }
 

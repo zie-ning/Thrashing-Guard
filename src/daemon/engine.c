@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "killer.h"
@@ -232,16 +233,41 @@ static void confirm_end(struct tg_engine *e, const char *outcome)
     e->confirm.active = false;
 }
 
-static void confirm_start(struct tg_engine *e, const char *name, uint64_t now_ns)
+static void confirm_start(struct tg_engine *e, const char *name, const struct tg_target *tgt,
+                          uint64_t now_ns)
 {
     size_t n = strnlen(name, sizeof(e->confirm.name) - 1);
+    struct stat st;
 
     memcpy(e->confirm.name, name, n);
     e->confirm.name[n] = '\0';
     e->confirm.active = true;
     e->confirm.kill_ns = now_ns;
     e->confirm.until_ns = now_ns + (uint64_t)e->cfg->sustain_sec * 1000000000ull + CONFIRM_SLACK_NS;
+    e->confirm.have_id = tgt != NULL && tgt->current_fd >= 0 && fstat(tgt->current_fd, &st) == 0;
+    if (e->confirm.have_id) {
+        e->confirm.dev = (uint64_t)st.st_dev;
+        e->confirm.ino = (uint64_t)st.st_ino;
+    }
 }
+
+/*
+ * 이 후보가 확인 중인 cgroup과 같은 인스턴스인가. 이름이 같아도 그 사이 지워졌다가 다시 만들어졌으면
+ * 다른 cgroup이다. 신원을 읽지 못했으면 이름만으로 판단한다.
+ */
+static bool confirm_same(const struct tg_engine *e, const char *name, const struct tg_target *tgt)
+{
+    struct stat st;
+
+    if (strcmp(e->confirm.name, name) != 0)
+        return false;
+    if (!e->confirm.have_id)
+        return true;
+    if (tgt == NULL || tgt->current_fd < 0 || fstat(tgt->current_fd, &st) != 0)
+        return false;
+    return (uint64_t)st.st_dev == e->confirm.dev && (uint64_t)st.st_ino == e->confirm.ino;
+}
+
 
 /* cgroup을 통째로 종료한다(또는 dry-run의 가상 종료). 성공하면 0, 실패 시 음수 errno. */
 static int kill_whole(struct tg_engine *e, const struct tg_targets *t, const struct tg_decision *d,
@@ -295,6 +321,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
                                      const struct tg_decision *d, bool confirming, int *rc)
 {
     const char *name = e->sbuf.cand[d->cand_index].name;
+    const struct tg_target *tgt = tg_targets_find(t, name);
     bool single_only = d->cand_single_only;
     bool dry = e->cfg->dry_run;
     char cg[TG_CFG_PATH_CAP + TG_TARGET_NAME_CAP + 2];
@@ -304,7 +331,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     *rc = 0;
 
     /* ⑤ 하나를 죽여도 안 풀렸다: 같은 cgroup이면 쿨다운 없이 통째로 확대한다 */
-    if (confirming && strcmp(e->confirm.name, name) == 0) {
+    if (confirming && confirm_same(e, name, tgt)) {
         if (single_only) {
             log_single_only_skip(e, name, "escalate", NULL);
             return TRY_SKIP;
@@ -327,11 +354,13 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     }
 
     /* ①~④ */
-    tg_pick_process(e->proc_fd, e->parent_fd, name, cg, e->pick_budget_ns, &pk);
+    tg_pick_process(e->proc_fd, e->parent_fd, name, tgt != NULL ? tgt->current_fd : -1, cg,
+                    e->pick_budget_ns, &pk);
     if (pk.elapsed_ns > e->st.max_pick_ns)
         e->st.max_pick_ns = pk.elapsed_ns;
     if (pk.verdict != TG_PICK_ONE) {
-        if (single_only) {
+        /* 판단 표는 보호가 아니라고 했어도 방금 보호 프로세스를 봤다면 통째로 죽이지 않는다 */
+        if (single_only || pk.nprotected > 0) {
             log_single_only_skip(e, name, tg_pick_verdict_name(pk.verdict), &pk);
             return TRY_SKIP;
         }
@@ -343,18 +372,20 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     tg_pick_release(&pk);
     log_kill(e, d, name, r, dry, "process", NULL, &pk);
     if (r == 0 || r == -ESRCH) {
-        /* 이미 끝났으면(-ESRCH) 메모리가 이미 풀렸을 수 있으므로 성공처럼 확인 구간으로 간다 */
-        e->st.proc_kills++;
-        if (dry)
+        /* 이미 끝났으면(-ESRCH) 메모리가 이미 풀렸을 수 있으므로 확인 구간으로 간다. 종료 수에는 넣지 않는다 */
+        if (dry) {
+            e->st.proc_kills++;
             e->st.dry_kills++;
-        else
+        } else if (r == 0) {
+            e->st.proc_kills++;
             e->st.kills++;
+        }
         return TRY_ONE;
     }
 
     /* 그 밖의 실패(권한 등): 하나만 죽이기가 불가능하다 */
     e->st.kill_errors++;
-    if (single_only)
+    if (single_only || pk.nprotected > 0)
         return TRY_SKIP;
     *rc = kill_whole(e, t, d, name, "process_kill_failed", &pk);
     return TRY_WHOLE;
@@ -364,7 +395,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
  * 종료 결정을 처리한다. 고른 후보를 처리할 수 없으면 다음 후보로 넘어간다.
  * 정책 기록: 통째 종료는 성공했을 때 1회(실패하면 다음 관찰에서 다시 시도). 하나만 종료하면 확인 구간이
  * 끝날 때 1회. 확인 구간 중 다른 cgroup을 종료하면 별개 사건이라 앞 사건을 먼저 기록한다.
- * 반환값: 하나만 종료해 확인 구간을 열었으면 true.
+ * 반환값: 계속 지켜봐야 하면 true(하나만 종료해 확인 구간을 열었거나, 확인 중인데 지금 처리할 후보가 없다).
  */
 /* 핵심 경로: 할당 금지 */
 static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct tg_decision *d,
@@ -385,7 +416,8 @@ static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct 
                 continue;
             e->st.skips++;
             log_event(e, TG_LOG_INFO, "judge skip reason=no_killable");
-            return false;
+            /* 확인 중이면 진정·확대·기한 중 하나로 끝날 때까지 지켜본다(그래야 앞 종료가 정책에 기록된다) */
+            return confirming;
         case TRY_ESCALATED:
             confirm_end(e, "escalate");
             return false;
@@ -398,7 +430,7 @@ static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct 
         case TRY_ONE:
             if (confirming)
                 confirm_end(e, "other");
-            confirm_start(e, name, now_ns);
+            confirm_start(e, name, tg_targets_find(t, name), now_ns);
             return true;
         }
         return false;
@@ -453,6 +485,10 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
     if (!e->watching)
         return;
     e->st.ticks++;
+
+    /* 기한이 지난 확인은 판단 전에 끝낸다. 샘플을 못 읽은 틱에서도 마찬가지다 */
+    if (e->confirm.active && now_ns >= e->confirm.until_ns)
+        confirm_end(e, "timeout");
 
     if (delay > e->st.max_delay_ns)
         e->st.max_delay_ns = delay;
@@ -510,9 +546,6 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
             e->watching = false;
             break;
         }
-        /* 확인 구간이 결론 없이 길어지면 끝낸다. 이후 종료는 평소처럼 쿨다운을 따른다 */
-        if (e->confirm.active && now_ns >= e->confirm.until_ns)
-            confirm_end(e, "timeout");
     }
     tg_scanner_release(e->scanner);
 

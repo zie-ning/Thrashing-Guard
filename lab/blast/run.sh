@@ -65,6 +65,7 @@ done
 for v in SIZE_MIB RATE_MIB REQ_RATE BASELINE_SEC OBSERVE_SEC PIN_MIB; do
     [[ "${!v}" =~ ^[0-9]+$ ]] || { echo "$v 는 0 이상의 정수여야 한다: ${!v}" >&2; exit 2; }
 done
+[ "$REQ_RATE" -ge 1 ] || { echo "--req-rate는 1 이상이어야 한다: $REQ_RATE" >&2; exit 2; }
 [ "$OBSERVE_SEC" -gt 60 ] || { echo "--observe-sec는 60보다 커야 한다" >&2; exit 2; }
 case "$MODE" in cgroup|process|worker) ;; *) echo "--mode는 cgroup, process, worker 중 하나" >&2; exit 2 ;; esac
 ID="${ID:-$MODE-kill}"
@@ -213,6 +214,8 @@ pid=$(awk -v m="$master" '$2 == m {print $3, $1}' /tmp/procs.txt | sort -n | tai
 echo "culprit=$pid master=$master oracle=$(systemctl is-active tg-oracle)"
 echo "$pid" | sudo tee /dev/shm/culprit.pid >/dev/null
 EOF
+    # 원인 워커를 못 찾으면 감시기가 아무것도 죽이지 못한 채 관찰 시간만 흘러가므로 여기서 멈춘다
+    grep -Eq '^culprit=[0-9]+ ' "$OUT/culprit.txt" || { log "원인 워커 PID를 찾지 못했다"; exit 1; }
     log "원인 워커: $(grep culprit= "$OUT/culprit.txt")"
 fi
 

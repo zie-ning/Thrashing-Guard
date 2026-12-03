@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,7 +113,7 @@ static void pick(const char *name, uint64_t budget, struct tg_pick *out)
     int dfd = open(cg_dir, O_RDONLY | O_DIRECTORY);
 
     snprintf(cg, sizeof(cg), "/sys.slice/%s", name);
-    tg_pick_process(pfd, dfd, name, cg, budget, out);
+    tg_pick_process(pfd, dfd, name, -1, cg, budget, out);
     close(pfd);
     close(dfd);
 }
@@ -160,6 +161,23 @@ static void test_one(void)
     tg_pick_release(&r); /* 두 번 불러도 된다 */
 }
 
+/* 자식이 끝나기를 최대 5초 기다린다. 끝나지 않으면 직접 죽여 거두고 false(테스트가 멈추지 않게 한다) */
+static bool wait_exit(pid_t p, int *status)
+{
+    for (int i = 0; i < 500; i++) {
+        pid_t w = waitpid(p, status, WNOHANG);
+
+        if (w == p)
+            return true;
+        if (w < 0)
+            return false;
+        usleep(10000);
+    }
+    kill(p, SIGKILL);
+    waitpid(p, status, 0);
+    return false;
+}
+
 /* 고른 pidfd로 실제 종료하면 그 자식이 SIGKILL로 끝난다 */
 static void test_kill_via_pidfd(void)
 {
@@ -173,6 +191,8 @@ static void test_kill_via_pidfd(void)
         _exit(0);
     }
     TG_CHECK(victim > 0);
+    if (victim < 0)
+        return;
     reset_tree();
     mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
     mk_proc(victim, "/sys.slice/cand", 0, kids[0], 500000);
@@ -183,7 +203,7 @@ static void test_kill_via_pidfd(void)
     TG_CHECK(r.verdict == TG_PICK_ONE);
     TG_CHECK_EQ_U64(r.pid, (uint64_t)victim);
     TG_CHECK(tg_pidfd_signal(r.pidfd, SIGKILL) == 0);
-    TG_CHECK(waitpid(victim, &status, 0) == victim);
+    TG_CHECK(wait_exit(victim, &status));
     TG_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     /* 거둔 뒤에는 같은 손잡이로 보낸 신호가 실패만 하고 다른 프로세스에 가지 않는다 */
     TG_CHECK(tg_pidfd_signal(r.pidfd, SIGKILL) == -ESRCH);
@@ -357,6 +377,9 @@ static void test_skip_gone_and_moved(void)
 
     if (dead == 0)
         _exit(0);
+    TG_CHECK(dead > 0);
+    if (dead < 0)
+        return;
     TG_CHECK(waitpid(dead, &status, 0) == dead); /* 거둔 PID: pidfd를 열 수 없다 */
 
     reset_tree();
@@ -418,7 +441,7 @@ static void test_errors_and_budget(void)
     TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
     TG_CHECK(r.err == ENOENT);
 
-    tg_pick_process(-1, -1, "cand", "/x", TG_PICK_BUDGET_NS, &r);
+    tg_pick_process(-1, -1, "cand", -1, "/x", TG_PICK_BUDGET_NS, &r);
     TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
     TG_CHECK(strcmp(tg_pick_verdict_name(TG_PICK_NOT_DOMINANT), "not_dominant") == 0);
 }
@@ -438,6 +461,16 @@ int main(void)
         if (kids[i] == 0) {
             pause();
             _exit(0);
+        }
+        if (kids[i] < 0) {
+            /* -1을 남기면 정리 단계의 kill(-1)이 다른 프로세스까지 죽인다 */
+            perror("fork");
+            for (int k = 0; k < i; k++) {
+                kill(kids[k], SIGKILL);
+                waitpid(kids[k], NULL, 0);
+            }
+            rm_rf(root);
+            return 1;
         }
     }
 

@@ -57,12 +57,14 @@ struct tg_pick {
 /*
  * parent_fd 아래 name cgroup을 판정한다.
  *   proc_fd  : /proc 디렉터리(테스트에서는 가짜 폴더). pidfd는 실제 PID로 연다.
+ *   ref_fd   : 0 이상이면 샘플링 때 연 같은 cgroup의 memory.current. 이름으로 다시 연 cgroup이
+ *              이것과 다르면(같은 이름으로 다시 만들어짐) INCOMPLETE(err=ESTALE).
  *   cg_path  : 그 cgroup의 cgroup 루트 기준 경로(예: "/system.slice/docker-1.scope").
  *              /proc/<pid>/cgroup의 "0::<경로>"와 비교해 소속을 확인한다.
- *   budget_ns: 시간 예산. 넘으면 TIMEOUT.
+ *   budget_ns: 시간 예산. 판정을 마친 시각이 예산을 넘었으면 TIMEOUT.
  * 결과는 out에 채운다. ONE이 아니면 pidfd는 -1이다.
  */
-void tg_pick_process(int proc_fd, int parent_fd, const char *name, const char *cg_path,
+void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, const char *cg_path,
                      uint64_t budget_ns, struct tg_pick *out);
 
 /* ONE의 pidfd를 닫는다. 여러 번 불러도 된다. */

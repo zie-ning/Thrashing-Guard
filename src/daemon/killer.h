@@ -28,4 +28,7 @@ int tg_kill_cgroup(int parent_fd, const char *name);
  */
 int tg_kill_cgroup_checked(int parent_fd, const char *name, int ref_fd);
 
+/* dfd(cgroup 디렉터리)의 memory.current가 ref_fd와 같은 파일이면 0, 다르면 -ESTALE, 읽기 실패는 음수 errno */
+int tg_cgroup_same(int dfd, int ref_fd);
+
 #endif /* TG_KILLER_H */

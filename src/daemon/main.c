@@ -174,9 +174,12 @@ static int run_daemon(const struct tg_config *cfg)
         log_msg(TG_LOG_WARN, "/proc/pressure/io unavailable, io path disabled");
 
     /* 프로세스 단위 종료를 쓸 수 없으면 통째 종료만 한다(보호 프로세스가 섞인 후보는 건너뛴다) */
-    if (cfg->kill_scope == TG_SCOPE_PROCESS &&
-        tg_engine_enable_process_kill(&g_engine, "/proc", "/sys/fs/cgroup") != 0)
+    bool process_scope = cfg->kill_scope == TG_SCOPE_PROCESS;
+
+    if (process_scope && tg_engine_enable_process_kill(&g_engine, "/proc", "/sys/fs/cgroup") != 0) {
+        process_scope = false; /* 시작 로그에는 실제로 쓰는 범위를 남긴다 */
         log_msg(TG_LOG_WARN, "process kill unavailable (target_parent not under /sys/fs/cgroup or /proc unreadable), cgroup kill only");
+    }
 
     trigger_fd = tg_psi_trigger_open(cfg->trigger_stall_us, cfg->trigger_window_us);
     if (trigger_fd < 0) {
@@ -187,7 +190,7 @@ static int run_daemon(const struct tg_config *cfg)
         goto fail_engine;
     }
 
-    if (cfg->kill_scope == TG_SCOPE_PROCESS)
+    if (process_scope)
         log_msg(TG_LOG_INFO, cfg->dry_run ? "start mode=dry-run scope=process" : "start mode=kill scope=process");
     else
         log_msg(TG_LOG_INFO, cfg->dry_run ? "start mode=dry-run scope=cgroup" : "start mode=kill scope=cgroup");

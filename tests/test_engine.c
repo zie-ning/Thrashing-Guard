@@ -671,14 +671,37 @@ static pid_t spawn_sleeper(void)
         pause();
         _exit(0);
     }
-    TG_CHECK(p > 0);
+    if (p < 0) {
+        /* -1을 넘기면 reap의 kill(-1)이 다른 프로세스까지 죽인다. 더 진행하지 않는다 */
+        perror("fork");
+        exit(1);
+    }
     return p;
 }
 
 static void reap(pid_t p)
 {
+    if (p <= 0)
+        return;
     kill(p, SIGKILL);
     waitpid(p, NULL, 0);
+}
+
+/* 자식이 끝나기를 최대 5초 기다린다. 끝나지 않으면 직접 죽여 거두고 false(테스트가 멈추지 않게 한다) */
+static bool wait_exit(pid_t p, int *status)
+{
+    for (int i = 0; i < 500; i++) {
+        pid_t w = waitpid(p, status, WNOHANG);
+
+        if (w == p)
+            return true;
+        if (w < 0)
+            return false;
+        usleep(10000);
+    }
+    kill(p, SIGKILL);
+    waitpid(p, status, 0);
+    return false;
 }
 
 /* 가짜 프로세스 하나: 소속 cgroup, 부모, RssAnon(KiB). oom_score_adj는 0 */
@@ -743,7 +766,7 @@ static void test_process_kill_then_escalate(void)
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
-    TG_CHECK(waitpid(big, &status, 0) == big);
+    TG_CHECK(wait_exit(big, &status));
     TG_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     TG_CHECK(alive(main_pid));
     read_kill("A", a, sizeof(a));

@@ -24,5 +24,6 @@ vm_ssh 'sudo docker build -q -t tg-gunicorn:1 /tmp/app && sudo docker save tg-gu
 vm_ssh 'sudo docker image inspect tg-gunicorn:1 --format "{{.Id}} {{.Size}}"'
 
 scp -i "$SSH_KEY" -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-    "$VM_USER@127.0.0.1:/tmp/tg-gunicorn.tar" "$OUT_TAR"
+    "$VM_USER@127.0.0.1:/tmp/tg-gunicorn.tar" "$OUT_TAR.tmp"
+mv "$OUT_TAR.tmp" "$OUT_TAR" # 전송이 끊겨 잘린 파일이 run.sh의 존재 검사를 통과하지 않게 한다
 log "저장: $OUT_TAR ($(du -h "$OUT_TAR" | cut -f1))"
