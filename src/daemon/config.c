@@ -20,7 +20,6 @@ void tg_config_defaults(struct tg_config *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
     strcpy(cfg->target_parent, "/sys/fs/cgroup/system.slice");
-    /* 컨테이너 런타임의 cgroup 이름(도커, podman, containerd, cri-o의 systemd 드라이버). 임시, VM에서 확인 필요 */
     /* Kubernetes는 범위 밖이라 그 런타임 이름은 넣지 않는다(docs/design/process-kill.md 3절) */
     strcpy(cfg->target_match, "docker-*.scope,libpod-*.scope");
     cfg->trigger_stall_us = 150000;
@@ -36,6 +35,7 @@ void tg_config_defaults(struct tg_config *cfg)
     cfg->startup_grace_sec = 30;
     cfg->cooldown_sec = 60;
     cfg->max_kills_per_hour = 3;
+    cfg->kill_scope = TG_SCOPE_PROCESS;
     cfg->dry_run = true;
     cfg->log_path[0] = '\0';
     cfg->log_ring_kb = 16;
@@ -243,6 +243,16 @@ static int parse_line(const char *p, const char *le, struct tg_config *cfg,
             return fail(err, -EPERM,
                         "설정 파일에서는 dry_run을 끌 수 없다 (--no-dry-run 사용)");
         return fail(err, -EINVAL, "값은 yes 또는 no여야 한다");
+    }
+
+    if (klen == strlen("kill_scope") && memcmp(p, "kill_scope", klen) == 0) {
+        if (token_eq(v, vend, "process"))
+            cfg->kill_scope = TG_SCOPE_PROCESS;
+        else if (token_eq(v, vend, "cgroup"))
+            cfg->kill_scope = TG_SCOPE_CGROUP;
+        else
+            return fail(err, -EINVAL, "값은 process 또는 cgroup이어야 한다");
+        return 0;
     }
 
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {

@@ -7,12 +7,16 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "killer.h"
+#include "procpick.h"
 
 #define LATE_FACTOR 2 /* 예정보다 틱 간격의 이 배수 이상 늦으면 경고한다 (임시 기준) */
+/* 확인 구간: 새 윈도가 찰 시간(sustain_sec)에 이만큼 더 기다려도 결론이 안 나면 끝낸다 (임시) */
+#define CONFIRM_SLACK_NS (5ull * 1000000000ull)
 
 int tg_engine_init(struct tg_engine *e, const struct tg_config *cfg, struct tg_log *log,
                    struct tg_scanner *scanner, const char *psi_path, const char *io_path,
@@ -25,6 +29,8 @@ int tg_engine_init(struct tg_engine *e, const struct tg_config *cfg, struct tg_l
     e->log = log;
     e->scanner = scanner;
     e->parent_fd = -1;
+    e->proc_fd = -1;
+    e->pick_budget_ns = TG_PICK_BUDGET_NS;
     e->reader.psi_fd = -1;
     e->reader.io_fd = -1;
     e->reader.meminfo_fd = -1;
@@ -53,6 +59,33 @@ void tg_engine_close(struct tg_engine *e)
     if (e->parent_fd >= 0)
         close(e->parent_fd);
     e->parent_fd = -1;
+    if (e->proc_fd >= 0)
+        close(e->proc_fd);
+    e->proc_fd = -1;
+}
+
+int tg_engine_enable_process_kill(struct tg_engine *e, const char *proc_path, const char *cgroup_root)
+{
+    const char *tp = e->cfg->target_parent;
+    size_t rl = strlen(cgroup_root);
+    size_t rest;
+    int fd;
+
+    while (rl > 1 && cgroup_root[rl - 1] == '/')
+        rl--;
+    if (strncmp(tp, cgroup_root, rl) != 0 || (tp[rl] != '\0' && tp[rl] != '/'))
+        return -EXDEV;
+    rest = strlen(tp + rl);
+    if (rest >= sizeof(e->cg_parent))
+        return -ENAMETOOLONG;
+    fd = open(proc_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    memcpy(e->cg_parent, tp + rl, rest + 1);
+    if (e->proc_fd >= 0)
+        close(e->proc_fd);
+    e->proc_fd = fd;
+    return 0;
 }
 
 /* ---------- 로그 ---------- */
@@ -98,8 +131,12 @@ static void log_calm(struct tg_engine *e, const struct tg_decision *d)
     tg_log_end(e->log, &b);
 }
 
+/*
+ * 종료 한 줄. scope는 process(하나만) 또는 cgroup(통째), why는 통째로 간 이유(하나만이면 NULL).
+ * pk는 프로세스 정보를 읽었을 때만 넘긴다.
+ */
 static void log_kill(struct tg_engine *e, const struct tg_decision *d, const char *name, int rc,
-                     bool dry)
+                     bool dry, const char *scope, const char *why, const struct tg_pick *pk)
 {
     struct tg_buf b;
 
@@ -109,6 +146,16 @@ static void log_kill(struct tg_engine *e, const struct tg_decision *d, const cha
     tg_buf_kv_str(&b, "cand", name);
     tg_buf_kv_u64(&b, "dry_run", dry ? 1 : 0);
     tg_buf_kv_i64(&b, "result", rc);
+    tg_buf_kv_str(&b, "scope", scope);
+    if (why != NULL)
+        tg_buf_kv_str(&b, "why", why);
+    if (pk != NULL) {
+        tg_buf_kv_u64(&b, "pid", pk->pid);
+        tg_buf_kv_u64(&b, "anon_kib", pk->anon_kib);
+        tg_buf_kv_u64(&b, "share_x100", tg_pick_share_x100(pk));
+        tg_buf_kv_u64(&b, "nproc", pk->nproc);
+        tg_buf_kv_u64(&b, "pick_us", pk->elapsed_ns / 1000ull);
+    }
     tg_buf_kv_str(&b, "path", tg_judge_path_name(d->path));
     tg_buf_kv_u64(&b, "sys_avg_x100", d->sys_avg_x100);
     tg_buf_kv_u64(&b, "io_avg_x100", d->io_avg_x100);
@@ -116,6 +163,26 @@ static void log_kill(struct tg_engine *e, const struct tg_decision *d, const cha
     tg_buf_kv_u64(&b, "max_bytes", d->cand_max_bytes);
     tg_buf_kv_u64(&b, "growth_bytes", d->cand_growth_bytes);
     tg_buf_kv_u64(&b, "growing", d->cand_growing ? 1 : 0);
+    tg_log_end(e->log, &b);
+}
+
+/* 보호 프로세스가 섞인 후보를 하나만 종료할 수 없어 건너뛴다 */
+static void log_single_only_skip(struct tg_engine *e, const char *name, const char *why,
+                                 const struct tg_pick *pk)
+{
+    struct tg_buf b;
+
+    if (!log_start(e, TG_LOG_INFO, &b))
+        return;
+    tg_buf_str(&b, "judge skip");
+    tg_buf_kv_str(&b, "reason", "single_only");
+    tg_buf_kv_str(&b, "cand", name);
+    tg_buf_kv_str(&b, "why", why);
+    if (pk != NULL) {
+        tg_buf_kv_u64(&b, "pid", pk->pid);
+        tg_buf_kv_u64(&b, "share_x100", tg_pick_share_x100(pk));
+        tg_buf_kv_u64(&b, "pick_us", pk->elapsed_ns / 1000ull);
+    }
     tg_log_end(e->log, &b);
 }
 
@@ -145,11 +212,41 @@ static void log_candidates(struct tg_engine *e, const struct tg_sample_buf *sb)
 
 /* ---------- 결정 처리 ---------- */
 
-/* 종료(또는 dry-run의 가상 종료)를 처리한다. 정책 기록은 성공한 경우에만 남긴다. */
-static void do_kill(struct tg_engine *e, const struct tg_targets *t, const struct tg_decision *d,
-                    uint64_t now_ns)
+/*
+ * 확인 구간을 끝낸다. 하나만 종료한 것은 여기서 정책에 1회 기록한다(쿨다운은 종료 시각부터).
+ * 통째로 확대한 경우도 같은 사건이므로 이 기록 하나로 센다.
+ */
+static void confirm_end(struct tg_engine *e, const char *outcome)
 {
-    const char *name = e->sbuf.cand[d->cand_index].name;
+    struct tg_buf b;
+
+    if (!e->confirm.active)
+        return;
+    if (log_start(e, TG_LOG_INFO, &b)) {
+        tg_buf_str(&b, "judge confirm");
+        tg_buf_kv_str(&b, "cand", e->confirm.name);
+        tg_buf_kv_str(&b, "outcome", outcome);
+        tg_log_end(e->log, &b);
+    }
+    tg_policy_record_kill(&e->policy, e->confirm.kill_ns);
+    e->confirm.active = false;
+}
+
+static void confirm_start(struct tg_engine *e, const char *name, uint64_t now_ns)
+{
+    size_t n = strnlen(name, sizeof(e->confirm.name) - 1);
+
+    memcpy(e->confirm.name, name, n);
+    e->confirm.name[n] = '\0';
+    e->confirm.active = true;
+    e->confirm.kill_ns = now_ns;
+    e->confirm.until_ns = now_ns + (uint64_t)e->cfg->sustain_sec * 1000000000ull + CONFIRM_SLACK_NS;
+}
+
+/* cgroup을 통째로 종료한다(또는 dry-run의 가상 종료). 성공하면 0, 실패 시 음수 errno. */
+static int kill_whole(struct tg_engine *e, const struct tg_targets *t, const struct tg_decision *d,
+                      const char *name, const char *why, const struct tg_pick *pk)
+{
     const struct tg_target *tgt = tg_targets_find(t, name);
     bool dry = e->cfg->dry_run;
     int rc = 0;
@@ -164,10 +261,148 @@ static void do_kill(struct tg_engine *e, const struct tg_targets *t, const struc
         else
             e->st.kill_errors++;
     }
-    log_kill(e, d, name, rc, dry);
-    if (rc == 0)
-        tg_policy_record_kill(&e->policy, now_ns);
-    log_candidates(e, &e->sbuf);
+    log_kill(e, d, name, rc, dry, "cgroup", why, pk);
+    return rc;
+}
+
+/* "<cg_parent>/<name>"을 만든다. 넘치면 false. */
+static bool cg_path_of(const struct tg_engine *e, const char *name, char *out, size_t cap)
+{
+    size_t pl = strlen(e->cg_parent);
+    size_t nl = strlen(name);
+
+    if (pl + 1 + nl + 1 > cap)
+        return false;
+    memcpy(out, e->cg_parent, pl);
+    out[pl] = '/';
+    memcpy(out + pl + 1, name, nl + 1);
+    return true;
+}
+
+/* 후보 하나를 처리한 결과 */
+enum try_result {
+    TRY_WHOLE,     /* 통째로 종료했다. rc에 결과 */
+    TRY_ONE,       /* 하나만 종료했다(dry-run 포함). 확인 구간을 연다 */
+    TRY_ESCALATED, /* 확인 구간 중 같은 cgroup을 통째로 종료했다. rc에 결과 */
+    TRY_SKIP,      /* 처리할 수 없다(보호 프로세스가 섞여 하나만 가능한데 안 됨). 다음 후보로 */
+};
+
+/*
+ * 후보 하나를 처리한다. docs/design/process-kill.md 5절의 흐름이다.
+ * 보호 프로세스가 섞인 후보(cand_single_only)는 통째로 갈 자리에서 대신 건너뛴다.
+ */
+static enum try_result try_candidate(struct tg_engine *e, const struct tg_targets *t,
+                                     const struct tg_decision *d, bool confirming, int *rc)
+{
+    const char *name = e->sbuf.cand[d->cand_index].name;
+    bool single_only = d->cand_single_only;
+    bool dry = e->cfg->dry_run;
+    char cg[TG_CFG_PATH_CAP + TG_TARGET_NAME_CAP + 2];
+    struct tg_pick pk;
+    int r;
+
+    *rc = 0;
+
+    /* ⑤ 하나를 죽여도 안 풀렸다: 같은 cgroup이면 쿨다운 없이 통째로 확대한다 */
+    if (confirming && strcmp(e->confirm.name, name) == 0) {
+        if (single_only) {
+            log_single_only_skip(e, name, "escalate", NULL);
+            return TRY_SKIP;
+        }
+        e->st.escalations++;
+        *rc = kill_whole(e, t, d, name, "escalate", NULL);
+        return TRY_ESCALATED;
+    }
+
+    if (e->cfg->kill_scope != TG_SCOPE_PROCESS || e->proc_fd < 0 ||
+        !cg_path_of(e, name, cg, sizeof(cg))) {
+        const char *why = e->cfg->kill_scope != TG_SCOPE_PROCESS ? "scope_cgroup" : "no_proc";
+
+        if (single_only) {
+            log_single_only_skip(e, name, why, NULL);
+            return TRY_SKIP;
+        }
+        *rc = kill_whole(e, t, d, name, why, NULL);
+        return TRY_WHOLE;
+    }
+
+    /* ①~④ */
+    tg_pick_process(e->proc_fd, e->parent_fd, name, cg, e->pick_budget_ns, &pk);
+    if (pk.elapsed_ns > e->st.max_pick_ns)
+        e->st.max_pick_ns = pk.elapsed_ns;
+    if (pk.verdict != TG_PICK_ONE) {
+        if (single_only) {
+            log_single_only_skip(e, name, tg_pick_verdict_name(pk.verdict), &pk);
+            return TRY_SKIP;
+        }
+        *rc = kill_whole(e, t, d, name, tg_pick_verdict_name(pk.verdict), &pk);
+        return TRY_WHOLE;
+    }
+
+    r = dry ? 0 : tg_pidfd_signal(pk.pidfd, SIGKILL);
+    tg_pick_release(&pk);
+    log_kill(e, d, name, r, dry, "process", NULL, &pk);
+    if (r == 0 || r == -ESRCH) {
+        /* 이미 끝났으면(-ESRCH) 메모리가 이미 풀렸을 수 있으므로 성공처럼 확인 구간으로 간다 */
+        e->st.proc_kills++;
+        if (dry)
+            e->st.dry_kills++;
+        else
+            e->st.kills++;
+        return TRY_ONE;
+    }
+
+    /* 그 밖의 실패(권한 등): 하나만 죽이기가 불가능하다 */
+    e->st.kill_errors++;
+    if (single_only)
+        return TRY_SKIP;
+    *rc = kill_whole(e, t, d, name, "process_kill_failed", &pk);
+    return TRY_WHOLE;
+}
+
+/*
+ * 종료 결정을 처리한다. 고른 후보를 처리할 수 없으면 다음 후보로 넘어간다.
+ * 정책 기록: 통째 종료는 성공했을 때 1회(실패하면 다음 관찰에서 다시 시도). 하나만 종료하면 확인 구간이
+ * 끝날 때 1회. 확인 구간 중 다른 cgroup을 종료하면 별개 사건이라 앞 사건을 먼저 기록한다.
+ * 반환값: 하나만 종료해 확인 구간을 열었으면 true.
+ */
+/* 핵심 경로: 할당 금지 */
+static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct tg_decision *d,
+                        uint64_t now_ns)
+{
+    bool confirming = e->confirm.active;
+    uint32_t exclude = 0;
+
+    for (;;) {
+        const char *name = e->sbuf.cand[d->cand_index].name;
+        int rc = 0;
+        enum try_result r = try_candidate(e, t, d, confirming, &rc);
+
+        switch (r) {
+        case TRY_SKIP:
+            exclude |= 1u << (uint32_t)d->cand_index;
+            if (tg_judge_next(&e->judge, exclude, d) >= 0)
+                continue;
+            e->st.skips++;
+            log_event(e, TG_LOG_INFO, "judge skip reason=no_killable");
+            return false;
+        case TRY_ESCALATED:
+            confirm_end(e, "escalate");
+            return false;
+        case TRY_WHOLE:
+            if (confirming)
+                confirm_end(e, "other");
+            if (rc == 0)
+                tg_policy_record_kill(&e->policy, now_ns);
+            return false;
+        case TRY_ONE:
+            if (confirming)
+                confirm_end(e, "other");
+            confirm_start(e, name, now_ns);
+            return true;
+        }
+        return false;
+    }
 }
 
 void tg_engine_trigger(struct tg_engine *e, uint64_t now_ns)
@@ -258,17 +493,26 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
             log_skip(e, &d);
             break;
         case TG_J_KILL:
-            do_kill(e, t, &d, now_ns);
-            e->watching = false;
+            if (handle_kill(e, t, &d, now_ns)) {
+                /* 하나만 종료했다: 종료 전 기록을 버리고 새 윈도로 확인한다 */
+                tg_judge_trigger(&e->judge);
+            } else {
+                e->watching = false;
+            }
+            log_candidates(e, &e->sbuf);
             break;
         case TG_J_IDLE:
             if (d.reason == TG_R_CALM) {
                 e->st.calms++;
                 log_calm(e, &d);
             }
+            confirm_end(e, "calm");
             e->watching = false;
             break;
         }
+        /* 확인 구간이 결론 없이 길어지면 끝낸다. 이후 종료는 평소처럼 쿨다운을 따른다 */
+        if (e->confirm.active && now_ns >= e->confirm.until_ns)
+            confirm_end(e, "timeout");
     }
     tg_scanner_release(e->scanner);
 
@@ -295,9 +539,12 @@ void tg_engine_log_summary(struct tg_engine *e)
     tg_buf_kv_u64(&b, "calms", e->st.calms);
     tg_buf_kv_u64(&b, "kills", e->st.kills);
     tg_buf_kv_u64(&b, "dry_kills", e->st.dry_kills);
+    tg_buf_kv_u64(&b, "proc_kills", e->st.proc_kills);
+    tg_buf_kv_u64(&b, "escalations", e->st.escalations);
     tg_buf_kv_u64(&b, "kill_errors", e->st.kill_errors);
     tg_buf_kv_u64(&b, "sample_errors", e->st.sample_errors);
     tg_buf_kv_u64(&b, "late_ticks", e->st.late_ticks);
     tg_buf_kv_u64(&b, "max_delay_ms", e->st.max_delay_ns / 1000000ull);
+    tg_buf_kv_u64(&b, "max_pick_us", e->st.max_pick_ns / 1000ull);
     tg_log_end(e->log, &b);
 }

@@ -19,7 +19,8 @@
  *     - 어느 경로의 평균 조건을 충족했으나 그 경로의 MemAvailable 조건을 못 채우면 건너뜀(MEM_AVAILABLE)
  *     - 충족하면 후보를 고른다.
  *   후보 선택:
- *     제외: 보호된 후보, 유예 중인 후보, 윈도가 덜 찬 후보
+ *     제외: 유예 중인 후보, 윈도가 덜 찬 후보, 보호된 후보(kill_scope=cgroup일 때만).
+ *           kill_scope=process면 보호된 후보도 고르되 "하나만 종료" 표시(cand_single_only)를 붙인다.
  *     자격: 윈도 안 최대 사용량이 전체 메모리의 min_size_pct 이상
  *     순위: 증가량(최대 - 윈도 첫 샘플)이 전체의 min_growth_pct 이상인 후보 중 증가량이 가장 큰 것.
  *           없으면 최대 사용량이 가장 큰 것. 동률이면 샘플 후보 배열에서 앞에 있는 것.
@@ -113,6 +114,7 @@ struct tg_decision {
     uint64_t cand_max_bytes; /* KILL일 때 선택된 후보의 값 */
     uint64_t cand_growth_bytes;
     bool cand_growing;
+    bool cand_single_only; /* 보호 프로세스가 섞인 후보. 하나만 종료할 수 있고 통째 종료는 안 된다 */
 };
 
 struct tg_judge {
@@ -127,6 +129,7 @@ struct tg_judge {
     uint32_t min_size_pct;
     uint32_t min_growth_pct;
     uint32_t grace_sec;
+    bool allow_protected; /* kill_scope=process: 보호된 후보도 "하나만 종료"로 고른다 */
 
     bool watching;
     enum tg_judge_reason last_skip;
@@ -178,6 +181,13 @@ void tg_judge_trigger(struct tg_judge *j);
  */
 struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
                                  const struct tg_policy *pol);
+
+/*
+ * 직전 tg_judge_tick이 고른 후보를 처리할 수 없을 때 다음 후보를 고른다. exclude는 샘플 후보 배열 번호의
+ * 비트 표시(1u << i)로, 이미 처리하지 못한 후보들이다. 같은 순위 규칙을 쓰고 정책은 다시 보지 않는다
+ * (첫 결정에서 이미 통과했다). 찾으면 d의 후보 필드를 채우고 번호를, 없으면 -1을 돌려준다.
+ */
+int32_t tg_judge_next(const struct tg_judge *j, uint32_t exclude, struct tg_decision *d);
 
 /* 직전 tg_judge_tick의 후보별 지표. 샘플 후보 배열과 같은 순서다. */
 const struct tg_cand_stat *tg_judge_stats(const struct tg_judge *j, uint32_t *n);

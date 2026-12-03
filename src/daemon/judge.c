@@ -156,6 +156,7 @@ void tg_judge_init(struct tg_judge *j, const struct tg_config *cfg)
     j->min_size_pct = cfg->min_size_pct;
     j->min_growth_pct = cfg->min_growth_pct;
     j->grace_sec = cfg->startup_grace_sec;
+    j->allow_protected = cfg->kill_scope == TG_SCOPE_PROCESS;
     reset_watch(j);
 }
 
@@ -275,7 +276,7 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
 
     st->max_bytes = max_kib * 1024;
     st->growth_bytes = max_kib > first_kib ? (max_kib - first_kib) * 1024 : 0;
-    st->eligible = !st->in_grace && !st->is_protected &&
+    st->eligible = !st->in_grace && (!st->is_protected || j->allow_protected) &&
                    max_kib * 100 >= total_kib * j->min_size_pct && total_kib > 0;
     st->growing = st->growth_bytes / 1024 * 100 >= total_kib * j->min_growth_pct && total_kib > 0;
 }
@@ -288,6 +289,36 @@ static bool better(const struct tg_cand_stat *a, const struct tg_cand_stat *b)
     if (a->growing)
         return a->growth_bytes > b->growth_bytes;
     return a->max_bytes > b->max_bytes;
+}
+
+/* exclude에 표시하지 않은 자격 있는 후보 중 가장 먼저 종료할 것. 없으면 -1 */
+static int32_t pick_best(const struct tg_judge *j, uint32_t nc, uint32_t exclude)
+{
+    int32_t best = -1;
+
+    for (uint32_t i = 0; i < nc; i++) {
+        const struct tg_cand_stat *st = &j->stat[i];
+
+        if (!st->eligible || (exclude & (1u << i)) != 0)
+            continue;
+        if (best < 0 || better(st, &j->stat[best]))
+            best = (int32_t)i;
+    }
+    return best;
+}
+
+int32_t tg_judge_next(const struct tg_judge *j, uint32_t exclude, struct tg_decision *d)
+{
+    int32_t best = pick_best(j, j->nstat, exclude);
+
+    if (best < 0)
+        return -1;
+    d->cand_index = best;
+    d->cand_max_bytes = j->stat[best].max_bytes;
+    d->cand_growth_bytes = j->stat[best].growth_bytes;
+    d->cand_growing = j->stat[best].growing;
+    d->cand_single_only = j->stat[best].is_protected;
+    return best;
 }
 
 /* 핵심 경로: 할당 금지 */
@@ -428,13 +459,10 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
     for (uint32_t i = 0; i < nc; i++) {
         const struct tg_cand_stat *st = &j->stat[i];
 
-        if (st->ready && !st->in_grace && !st->is_protected)
+        if (st->ready && !st->in_grace && (!st->is_protected || j->allow_protected))
             ready_count++;
-        if (!st->eligible)
-            continue;
-        if (best < 0 || better(st, &j->stat[best]))
-            best = (int32_t)i;
     }
+    best = pick_best(j, nc, 0);
 
     if (best < 0) {
         skip_once(j, &d, ready_count > 0 ? TG_R_NO_CULPRIT : TG_R_NO_CANDIDATE);
@@ -458,6 +486,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
     d.cand_max_bytes = j->stat[best].max_bytes;
     d.cand_growth_bytes = j->stat[best].growth_bytes;
     d.cand_growing = j->stat[best].growing;
+    d.cand_single_only = j->stat[best].is_protected;
     j->watching = false; /* 윈도는 stats 조회를 위해 남기고, 다음 trigger에서 비운다 */
     j->last_skip = TG_R_NONE;
     return d;

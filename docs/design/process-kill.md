@@ -1,7 +1,7 @@
 # 프로세스 단위 종료 설계
 
 > 후보 cgroup 안에 프로세스가 여럿일 때 **원인 프로세스 하나만** 종료하는 방법을 설명한다. 지금의 cgroup 통째 종료는 [overview.md](overview.md) 4절, cgroup을 고르는 규칙은 [victim-selection.md](victim-selection.md), 보호 규칙은 [protection.md](protection.md)에 있다.
-> **설계 단계이며 아직 구현하지 않았다.** 숫자는 측정 전 임시값이고, 확인하지 못한 것은 "미확인", 추론은 "추론"으로 표시한다.
+> **구현했고 단위 테스트(WSL)를 통과했다. VM에서는 아직 검증하지 않았다**(11절). 숫자는 측정 전 임시값이고, 확인하지 못한 것은 "미확인", 추론은 "추론"으로 표시한다.
 
 ## 1. 한 줄 요약
 
@@ -152,10 +152,29 @@ flowchart TD
 
 예: 로그인 세션에 ssh 접속(보호)과 메모리를 키우는 분석 작업이 함께 있으면, 지금은 아무것도 못 하지만 바뀐 뒤에는 분석 작업만 종료하고 ssh 접속은 남는다.
 
-## 11. 검증 계획
+## 11. 구현과 검증
 
-1. **dry-run 로그**: 결정마다 "하나/통째/건너뜀"과 그 사유(①~④), 고른 PID와 RssAnon 비율, 프로세스 정보 읽기에 걸린 시간을 남긴다. 2절의 실험(`lab/blast/`)을 dry-run으로 다시 돌려 고른 PID가 원인 워커와 같은지, 읽기 시간이 1초 기준 안인지 본다.
-2. **실제 종료**: 같은 실험을 데몬 실제 종료로 돌려, 감시기로 잰 상한(2절 표)과 비교한다.
+**설정**: `kill_scope = process | cgroup`(기본 `process`). `cgroup`이면 프로세스 정보를 읽지 않고 이전처럼 통째로 종료하고, 보호 프로세스가 섞인 cgroup은 지금처럼 후보에서 뺀다. 새 기능에 문제가 생겼을 때 되돌리는 스위치이자, 실험에서 두 방식을 같은 데몬으로 비교하는 데 쓴다. `target_parent`가 `/sys/fs/cgroup` 아래가 아니거나 `/proc`을 열 수 없으면 시작 때 경고하고 통째 종료만 한다.
+
+**코드**: 프로세스 고르기는 `src/daemon/procpick.c`(①~④와 pidfd), 흐름·확인 구간·횟수는 `src/daemon/engine.c`, 보호 cgroup의 "하나만" 표시와 다음 후보 선택은 `src/daemon/judge.c`에 있다.
+
+**dry-run**도 실제 모드와 같은 흐름을 기록한다. 실제로 죽이지 않으므로 확인 구간에서 스래싱이 계속되어 "하나 → 통째 확대" 두 줄이 함께 찍힌다. 실험에서는 감시기가 로그의 PID를 대신 죽이게 해 고른 프로세스로 실제 효과를 잴 수 있다.
+
+**로그**(`judge kill` 줄에 더해진 항목):
+
+| 항목 | 뜻 |
+|---|---|
+| `scope=process` / `scope=cgroup` | 하나만 / 통째 |
+| `why=` | 통째로 간 이유: `oom_group`, `incomplete`, `timeout`, `main`, `not_dominant`, `no_process`, `escalate`(확인 구간 뒤 확대), `scope_cgroup`, `no_proc`, `process_kill_failed` |
+| `pid`, `anon_kib`, `share_x100`, `nproc`, `pick_us` | 1등 PID, 그 RssAnon, 합계 대비 몫(100배한 %), 확인한 프로세스 수, 읽기에 걸린 시간(µs) |
+
+보호 프로세스가 섞인 후보를 처리하지 못하면 `judge skip reason=single_only cand=... why=...`, 처리할 후보가 하나도 없으면 `judge skip reason=no_killable`, 확인 구간이 끝나면 `judge confirm cand=... outcome=calm|escalate|other|timeout`이 남는다. 종료 시 통계에 `proc_kills`, `escalations`, `max_pick_us`가 더해졌다.
+
+**단위 테스트**(WSL): 실제 자식 프로세스를 띄우고 가짜 `/proc`과 가짜 cgroup 트리로 ①~④, 하위 cgroup, 깊이 상한, 사라진 PID와 옮겨진 프로세스, pidfd 종료(거둔 뒤에는 `-ESRCH`)를 확인한다(`tests/test_procpick.c`). 엔진에서는 하나 종료 → 확대, 하나 종료 → 진정, 절반 미만 → 통째, dry-run, `kill_scope=cgroup`을 확인한다(`tests/test_engine.c`). 보호 프로세스(-1000)가 섞인 cgroup에서 하나만 종료하는 경로는 테스트에서 실제 -1000 프로세스를 만들 수 없어 판단 단위 테스트와 "보호 여부를 모름 → 건너뛰고 다음 후보" 엔진 테스트로만 확인했다. 무할당 시험(`test_noalloc`)은 프로세스 고르기 경로를 지나지 않는다.
+
+**VM 검증 계획**(미실행):
+1. **dry-run**: 2절의 실험(`lab/blast/`)을 다시 돌려 고른 PID가 원인 워커와 같은지, 스래싱 중 읽기 시간(`pick_us`)이 1초 기준 안인지 본다.
+2. **실제 종료**: 같은 실험을 실제 종료로 돌려 감시기로 잰 상한(2절 표)과 비교한다.
 
 ## 12. 한계
 

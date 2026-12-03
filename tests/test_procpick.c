@@ -1,0 +1,461 @@
+/*
+ * test_procpick.c - 후보 cgroup 안에서 원인 프로세스 고르기 단위 테스트
+ *
+ * pidfd는 실제 프로세스에만 열리므로 잠든 자식 프로세스를 실제로 띄운다. 그 PID 이름으로 가짜 /proc
+ * (<pid>/cgroup, oom_score_adj, status)과 가짜 cgroup 트리(cgroup.procs, memory.oom.group)를 만들어
+ * 소속, 메모리, 부모를 마음대로 정한다.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "procpick.h"
+#include "tg_test.h"
+
+#define NKIDS 6
+#define FAKE_INIT 1 /* 가짜 /proc에서 후보 밖의 부모 */
+
+static char root[64];
+static char proc_dir[96];
+static char cg_dir[96];
+static pid_t kids[NKIDS];
+
+static void write_file(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+    TG_CHECK(fd >= 0);
+    if (fd >= 0) {
+        TG_CHECK(write(fd, text, strlen(text)) == (ssize_t)strlen(text));
+        close(fd);
+    }
+}
+
+static void rm_rf(const char *path)
+{
+    char cmd[256];
+
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", path);
+    if (system(cmd) != 0)
+        fprintf(stderr, "  정리 실패: %s\n", path);
+}
+
+/* 가짜 프로세스: cgroup 경로, oom_score_adj, 부모, RssAnon(KiB). anon_kib < 0이면 RssAnon 줄을 넣지 않는다 */
+static void mk_proc(long pid, const char *cg, int adj, long ppid, long anon_kib)
+{
+    char p[192];
+    char v[512];
+
+    snprintf(p, sizeof(p), "%s/%ld", proc_dir, pid);
+    mkdir(p, 0700);
+    snprintf(p, sizeof(p), "%s/%ld/cgroup", proc_dir, pid);
+    snprintf(v, sizeof(v), "0::%s\n", cg);
+    write_file(p, v);
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", proc_dir, pid);
+    snprintf(v, sizeof(v), "%d\n", adj);
+    write_file(p, v);
+    snprintf(p, sizeof(p), "%s/%ld/status", proc_dir, pid);
+    if (anon_kib >= 0)
+        snprintf(v, sizeof(v),
+                 "Name:\tpython\nState:\tS (sleeping)\nTgid:\t%ld\nPid:\t%ld\nPPid:\t%ld\n"
+                 "VmRSS:\t  %ld kB\nRssAnon:\t  %ld kB\nRssFile:\t    100 kB\nThreads:\t1\n",
+                 pid, pid, ppid, anon_kib + 100, anon_kib);
+    else
+        snprintf(v, sizeof(v), "Name:\tzombie\nState:\tZ (zombie)\nPPid:\t%ld\nThreads:\t1\n", ppid);
+    write_file(p, v);
+}
+
+/* rel 경로의 cgroup 폴더를 만들고 cgroup.procs에 text를 쓴다. 폴더는 상위부터 만든다 */
+static void mk_cg(const char *rel, const char *procs_text)
+{
+    char p[512];
+    size_t n = strlen(rel);
+
+    for (size_t i = 1; i <= n; i++) {
+        if (rel[i] == '/' || rel[i] == '\0') {
+            snprintf(p, sizeof(p), "%s/%.*s", cg_dir, (int)i, rel);
+            mkdir(p, 0700);
+        }
+    }
+    snprintf(p, sizeof(p), "%s/%s/cgroup.procs", cg_dir, rel);
+    write_file(p, procs_text);
+}
+
+static void set_oom_group(const char *rel, const char *v)
+{
+    char p[256];
+
+    snprintf(p, sizeof(p), "%s/%s/memory.oom.group", cg_dir, rel);
+    write_file(p, v);
+}
+
+static void reset_tree(void)
+{
+    rm_rf(proc_dir);
+    rm_rf(cg_dir);
+    mkdir(proc_dir, 0700);
+    mkdir(cg_dir, 0700);
+    /* 후보 밖의 부모 */
+    mk_proc(FAKE_INIT, "/init.scope", 0, 0, 1000);
+}
+
+static void pick(const char *name, uint64_t budget, struct tg_pick *out)
+{
+    char cg[160];
+    int pfd = open(proc_dir, O_RDONLY | O_DIRECTORY);
+    int dfd = open(cg_dir, O_RDONLY | O_DIRECTORY);
+
+    snprintf(cg, sizeof(cg), "/sys.slice/%s", name);
+    tg_pick_process(pfd, dfd, name, cg, budget, out);
+    close(pfd);
+    close(dfd);
+}
+
+static char *procs(char *buf, size_t cap, int a, int b, int c)
+{
+    int idx[3] = {a, b, c};
+    size_t n = 0;
+
+    buf[0] = '\0';
+    for (int i = 0; i < 3; i++) {
+        if (idx[i] < 0)
+            continue;
+        n += (size_t)snprintf(buf + n, cap - n, "%ld\n", (long)kids[idx[i]]);
+    }
+    return buf;
+}
+
+/* 메인(작음) + 워커 둘. big 워커가 압도적이면 그 워커 하나 */
+static void test_one(void)
+{
+    struct tg_pick r;
+    char text[96];
+    long main_pid = kids[0];
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, main_pid, 20000);
+    mk_proc(kids[2], "/sys.slice/cand", 0, main_pid, 600000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, 2));
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    TG_CHECK(r.pidfd >= 0);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[2]);
+    TG_CHECK_EQ_U64(r.ppid, (uint64_t)main_pid);
+    TG_CHECK_EQ_U64(r.anon_kib, 600000);
+    TG_CHECK_EQ_U64(r.total_kib, 630000);
+    TG_CHECK_EQ_U64(r.nproc, 3);
+    TG_CHECK_EQ_U64(r.nprotected, 0);
+    TG_CHECK_EQ_U64(tg_pick_share_x100(&r), 9523);
+    TG_CHECK(r.err == 0);
+    tg_pick_release(&r);
+    TG_CHECK(r.pidfd == -1);
+    tg_pick_release(&r); /* 두 번 불러도 된다 */
+}
+
+/* 고른 pidfd로 실제 종료하면 그 자식이 SIGKILL로 끝난다 */
+static void test_kill_via_pidfd(void)
+{
+    struct tg_pick r;
+    char text[96];
+    int status = 0;
+    pid_t victim = fork();
+
+    if (victim == 0) {
+        pause();
+        _exit(0);
+    }
+    TG_CHECK(victim > 0);
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(victim, "/sys.slice/cand", 0, kids[0], 500000);
+    snprintf(text, sizeof(text), "%ld\n%ld\n", (long)kids[0], (long)victim);
+    mk_cg("cand", text);
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)victim);
+    TG_CHECK(tg_pidfd_signal(r.pidfd, SIGKILL) == 0);
+    TG_CHECK(waitpid(victim, &status, 0) == victim);
+    TG_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    /* 거둔 뒤에는 같은 손잡이로 보낸 신호가 실패만 하고 다른 프로세스에 가지 않는다 */
+    TG_CHECK(tg_pidfd_signal(r.pidfd, SIGKILL) == -ESRCH);
+    tg_pick_release(&r);
+}
+
+/* 1등이 절반 미만이면 하나만 죽이지 않는다 */
+static void test_not_dominant(void)
+{
+    struct tg_pick r;
+    char text[96];
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 100000);
+    mk_proc(kids[2], "/sys.slice/cand", 0, kids[0], 100000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, 2));
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_NOT_DOMINANT);
+    TG_CHECK(r.pidfd == -1);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[1]); /* 동률이면 먼저 읽은 것 */
+    TG_CHECK_EQ_U64(r.total_kib, 210000);
+
+    /* 정확히 절반이면 통과한다 */
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 50000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 100000);
+    mk_proc(kids[2], "/sys.slice/cand", 0, kids[0], 50000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, 2));
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    tg_pick_release(&r);
+}
+
+/* 1등이 메인(부모가 후보 밖)이면 통째 */
+static void test_main(void)
+{
+    struct tg_pick r;
+    char text[96];
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 600000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 20000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, -1));
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_MAIN);
+    TG_CHECK(r.pidfd == -1);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[0]);
+
+    /* 부모 정보를 읽을 수 없으면(가짜 /proc에 없음) 확인하지 못한 것이다 */
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, 99999, 600000);
+    mk_cg("cand", procs(text, sizeof(text), 0, -1, -1));
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == ENOENT);
+}
+
+/* memory.oom.group=1이면 프로세스를 읽지 않고 통째 */
+static void test_oom_group(void)
+{
+    struct tg_pick r;
+    char text[96];
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 600000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, -1));
+    set_oom_group("cand", "1\n");
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_OOM_GROUP);
+    TG_CHECK_EQ_U64(r.nproc, 0);
+
+    set_oom_group("cand", "0\n");
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    tg_pick_release(&r);
+
+    set_oom_group("cand", "x\n");
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+}
+
+/* 보호 프로세스는 1등 후보가 아니지만 합계에는 들어간다. 모두 보호면 고를 것이 없다 */
+static void test_protected(void)
+{
+    struct tg_pick r;
+    char text[96];
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", -1000, kids[0], 900000);
+    mk_proc(kids[2], "/sys.slice/cand", 0, kids[0], 500000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, 2));
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_NOT_DOMINANT); /* 500/1410 */
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[2]);
+    TG_CHECK_EQ_U64(r.nprotected, 1);
+    TG_CHECK_EQ_U64(r.total_kib, 1410000);
+
+    mk_proc(kids[1], "/sys.slice/cand", -1000, kids[0], 100000);
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE); /* 500/610 */
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[2]);
+    tg_pick_release(&r);
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", -1000, FAKE_INIT, 10000);
+    mk_cg("cand", procs(text, sizeof(text), 0, -1, -1));
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_NO_PROCESS);
+
+    reset_tree();
+    mk_cg("cand", "");
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_NO_PROCESS);
+}
+
+/* 프로세스가 하위 cgroup에만 있어도 찾는다(중간 cgroup의 cgroup.procs는 비어 있다) */
+static void test_subtree(void)
+{
+    struct tg_pick r;
+    char text[96];
+
+    reset_tree();
+    mk_cg("cand", "");
+    mk_proc(kids[0], "/sys.slice/cand/session.scope", -1000, FAKE_INIT, 5000);
+    mk_cg("cand/session.scope", procs(text, sizeof(text), 0, -1, -1));
+    mk_proc(kids[1], "/sys.slice/cand/user.service/init.scope", 0, FAKE_INIT, 8000);
+    mk_cg("cand/user.service/init.scope", procs(text, sizeof(text), 1, -1, -1));
+    mk_proc(kids[2], "/sys.slice/cand/user.service/app.slice/job.service", 0, kids[1], 1900000);
+    mk_cg("cand/user.service/app.slice/job.service", procs(text, sizeof(text), 2, -1, -1));
+    mk_cg("cand/user.service", "");
+    mk_cg("cand/user.service/app.slice", "");
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[2]);
+    TG_CHECK_EQ_U64(r.nproc, 3);
+    TG_CHECK_EQ_U64(r.nprotected, 1);
+    TG_CHECK_EQ_U64(r.total_kib, 1913000);
+    tg_pick_release(&r);
+}
+
+/* 깊이 상한 아래에 하위 cgroup이 더 있으면 다 읽지 못한 것이다 */
+static void test_depth_limit(void)
+{
+    struct tg_pick r;
+    char rel[256] = "cand";
+
+    reset_tree();
+    mk_cg("cand", "");
+    for (int d = 0; d < TG_PICK_MAX_DEPTH + 1; d++) {
+        strcat(rel, "/d");
+        mk_cg(rel, "");
+    }
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == ELOOP);
+}
+
+/* 사라진 PID, 다른 cgroup으로 옮겨진 프로세스, 이름이 앞부분만 같은 cgroup은 건너뛴다 */
+static void test_skip_gone_and_moved(void)
+{
+    struct tg_pick r;
+    char text[160];
+    int status = 0;
+    pid_t dead = fork();
+
+    if (dead == 0)
+        _exit(0);
+    TG_CHECK(waitpid(dead, &status, 0) == dead); /* 거둔 PID: pidfd를 열 수 없다 */
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand2", 0, kids[0], 900000);  /* 앞부분만 같은 다른 cgroup */
+    mk_proc(kids[2], "/sys.slice/other", 0, kids[0], 900000);  /* 옮겨졌다 */
+    mk_proc(kids[3], "/sys.slice/cand", 0, kids[0], 300000);
+    mk_proc(kids[4], "/sys.slice/cand", 0, kids[0], -1);       /* 좀비: RssAnon 없음 */
+    snprintf(text, sizeof(text), "%ld\n%ld\n%ld\n%ld\n%ld\n%ld", (long)kids[0], (long)dead,
+             (long)kids[1], (long)kids[2], (long)kids[3], (long)kids[4]); /* 마지막 줄바꿈 없음 */
+    mk_cg("cand", text);
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[3]);
+    TG_CHECK_EQ_U64(r.nproc, 3);
+    TG_CHECK_EQ_U64(r.total_kib, 310000);
+    tg_pick_release(&r);
+
+    /* 가짜 /proc에 파일이 없는 프로세스도 그 사이 사라진 것으로 본다 */
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[3], "/sys.slice/cand", 0, kids[0], 300000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 5, 3));
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    TG_CHECK_EQ_U64(r.nproc, 2);
+    tg_pick_release(&r);
+}
+
+/* 형식 오류와 시간 예산 */
+static void test_errors_and_budget(void)
+{
+    struct tg_pick r;
+    char text[96];
+    char p[256];
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 600000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, -1));
+
+    pick("cand", 0, &r);
+    TG_CHECK(r.verdict == TG_PICK_TIMEOUT);
+    TG_CHECK(r.pidfd == -1);
+
+    mk_cg("cand", "12x\n");
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, -1));
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", proc_dir, (long)kids[1]);
+    write_file(p, "abc\n");
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == EINVAL);
+
+    pick("missing", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == ENOENT);
+
+    tg_pick_process(-1, -1, "cand", "/x", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(strcmp(tg_pick_verdict_name(TG_PICK_NOT_DOMINANT), "not_dominant") == 0);
+}
+
+int main(void)
+{
+    snprintf(root, sizeof(root), "/tmp/tg_pick_XXXXXX");
+    if (mkdtemp(root) == NULL) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(proc_dir, sizeof(proc_dir), "%s/proc", root);
+    snprintf(cg_dir, sizeof(cg_dir), "%s/cg", root);
+
+    for (int i = 0; i < NKIDS; i++) {
+        kids[i] = fork();
+        if (kids[i] == 0) {
+            pause();
+            _exit(0);
+        }
+    }
+
+    TG_RUN(test_one);
+    TG_RUN(test_kill_via_pidfd);
+    TG_RUN(test_not_dominant);
+    TG_RUN(test_main);
+    TG_RUN(test_oom_group);
+    TG_RUN(test_protected);
+    TG_RUN(test_subtree);
+    TG_RUN(test_depth_limit);
+    TG_RUN(test_skip_gone_and_moved);
+    TG_RUN(test_errors_and_budget);
+
+    for (int i = 0; i < NKIDS; i++) {
+        kill(kids[i], SIGKILL);
+        waitpid(kids[i], NULL, 0);
+    }
+    rm_rf(root);
+    return tg_test_finish();
+}
