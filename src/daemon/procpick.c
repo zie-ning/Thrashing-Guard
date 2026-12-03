@@ -450,6 +450,22 @@ static int parent_inside(struct walk *w)
     return in_cgroup(buf, len, w->cg, w->cglen) ? 1 : 0;
 }
 
+/* 이름으로 다시 연 cgroup이 ref_fd와 같은 인스턴스면 0, 아니면 음수 errno(다시 만들어졌으면 -ESTALE) */
+static int same_by_name(int parent_fd, const char *name, int ref_fd)
+{
+    int dfd;
+    int r;
+
+    do {
+        dfd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    } while (dfd < 0 && errno == EINTR);
+    if (dfd < 0)
+        return -errno;
+    r = tg_cgroup_same(dfd, ref_fd);
+    close(dfd);
+    return r;
+}
+
 static void finish(struct tg_pick *out, enum tg_pick_verdict v, uint64_t start_ns)
 {
     out->verdict = v;
@@ -549,6 +565,20 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, c
         close(w.top_fd);
         finish(out, TG_PICK_TIMEOUT, start);
         return;
+    }
+
+    /*
+     * 순회 중에 프로세스가 옮겨 가고 같은 이름의 cgroup이 다시 만들어졌을 수 있다. 소속은 경로 문자열로
+     * 확인했으므로, 고른 뒤 한 번 더 인스턴스를 확인한다(예전 인스턴스는 비어야 지워지므로 바뀌었으면 버린다).
+     */
+    if (ref_fd >= 0) {
+        r = same_by_name(parent_fd, name, ref_fd);
+        if (r != 0) {
+            close(w.top_fd);
+            out->err = -r;
+            finish(out, TG_PICK_INCOMPLETE, start);
+            return;
+        }
     }
 
     out->pidfd = w.top_fd;

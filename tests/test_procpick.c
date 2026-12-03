@@ -106,16 +106,21 @@ static void reset_tree(void)
     mk_proc(FAKE_INIT, "/init.scope", 0, 0, 1000);
 }
 
-static void pick(const char *name, uint64_t budget, struct tg_pick *out)
+static void pick_ref(const char *name, int ref_fd, uint64_t budget, struct tg_pick *out)
 {
     char cg[160];
     int pfd = open(proc_dir, O_RDONLY | O_DIRECTORY);
     int dfd = open(cg_dir, O_RDONLY | O_DIRECTORY);
 
     snprintf(cg, sizeof(cg), "/sys.slice/%s", name);
-    tg_pick_process(pfd, dfd, name, -1, cg, budget, out);
+    tg_pick_process(pfd, dfd, name, ref_fd, cg, budget, out);
     close(pfd);
     close(dfd);
+}
+
+static void pick(const char *name, uint64_t budget, struct tg_pick *out)
+{
+    pick_ref(name, -1, budget, out);
 }
 
 static char *procs(char *buf, size_t cap, int a, int b, int c)
@@ -411,6 +416,42 @@ static void test_skip_gone_and_moved(void)
 }
 
 /* 형식 오류와 시간 예산 */
+/* 샘플링한 cgroup 인스턴스(memory.current)와 다르면 고르지 않는다 */
+static void test_instance_check(void)
+{
+    struct tg_pick r;
+    char text[96];
+    char p[256];
+    int same;
+    int other;
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 600000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, -1));
+    mk_cg("old", "");
+    snprintf(p, sizeof(p), "%s/cand/memory.current", cg_dir);
+    write_file(p, "0\n");
+    same = open(p, O_RDONLY);
+    snprintf(p, sizeof(p), "%s/old/memory.current", cg_dir);
+    write_file(p, "0\n");
+    other = open(p, O_RDONLY); /* 지워지기 전 인스턴스를 들고 있는 상황을 흉내 낸다 */
+    TG_CHECK(same >= 0 && other >= 0);
+
+    pick_ref("cand", same, TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_ONE);
+    TG_CHECK_EQ_U64(r.pid, (uint64_t)kids[1]);
+    tg_pick_release(&r);
+
+    pick_ref("cand", other, TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == ESTALE);
+    TG_CHECK(r.pidfd < 0);
+
+    close(same);
+    close(other);
+}
+
 static void test_errors_and_budget(void)
 {
     struct tg_pick r;
@@ -483,6 +524,7 @@ int main(void)
     TG_RUN(test_subtree);
     TG_RUN(test_depth_limit);
     TG_RUN(test_skip_gone_and_moved);
+    TG_RUN(test_instance_check);
     TG_RUN(test_errors_and_budget);
 
     for (int i = 0; i < NKIDS; i++) {
