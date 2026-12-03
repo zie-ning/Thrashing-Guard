@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -452,6 +453,75 @@ static void test_instance_check(void)
     close(other);
 }
 
+/* 순회 도중 cgroup이 교체되는 순서를 재현한다: 마지막 프로세스의 status를 FIFO로 두어 순회를 그 자리에 세운다 */
+struct swap_arg {
+    char fifo[256];
+    char status[512];
+};
+
+static void *swap_during_walk(void *p)
+{
+    struct swap_arg *a = p;
+    char from[256];
+    char to[256];
+    int fd = open(a->fifo, O_WRONLY); /* 피커가 status를 열 때까지 기다린다 */
+
+    /* 그 사이 예전 cgroup은 사라지고 같은 이름의 새 cgroup이 생긴다 */
+    snprintf(from, sizeof(from), "%s/cand", cg_dir);
+    snprintf(to, sizeof(to), "%s/cand_old", cg_dir);
+    rename(from, to);
+    mk_cg("cand", "");
+    snprintf(to, sizeof(to), "%s/cand/memory.current", cg_dir);
+    write_file(to, "0\n");
+    if (fd >= 0) {
+        if (write(fd, a->status, strlen(a->status)) < 0)
+            perror("write fifo");
+        close(fd);
+    }
+    return NULL;
+}
+
+static void test_instance_swapped_during_walk(void)
+{
+    struct tg_pick r;
+    struct swap_arg a;
+    pthread_t th;
+    char text[96];
+    char p[256];
+    int ref;
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 600000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, -1));
+    snprintf(p, sizeof(p), "%s/cand/memory.current", cg_dir);
+    write_file(p, "0\n");
+    ref = open(p, O_RDONLY); /* 샘플링 때 연 예전 인스턴스 */
+    TG_CHECK(ref >= 0);
+
+    snprintf(a.fifo, sizeof(a.fifo), "%s/%ld/status", proc_dir, (long)kids[1]);
+    snprintf(a.status, sizeof(a.status),
+             "Name:\tpython\nPid:\t%ld\nPPid:\t%ld\nRssAnon:\t  600000 kB\n", (long)kids[1], (long)kids[0]);
+    unlink(a.fifo);
+    TG_CHECK(mkfifo(a.fifo, 0600) == 0);
+    TG_CHECK(pthread_create(&th, NULL, swap_during_walk, &a) == 0);
+
+    pick_ref("cand", ref, TG_PICK_BUDGET_NS, &r);
+    /* 피커가 status를 열지 않고 끝났더라도 쓰는 쪽이 멈추지 않게 읽는 쪽을 한 번 열어 준다 */
+    int unblock = open(a.fifo, O_RDONLY | O_NONBLOCK);
+    pthread_join(th, NULL);
+    if (unblock >= 0)
+        close(unblock);
+    /* 순회 전 확인은 통과했지만, 고른 뒤 다시 보니 다른 인스턴스이므로 버린다 */
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == ESTALE);
+    TG_CHECK(r.pidfd < 0);
+
+    close(ref);
+    snprintf(p, sizeof(p), "%s/cand_old", cg_dir);
+    rm_rf(p);
+}
+
 static void test_errors_and_budget(void)
 {
     struct tg_pick r;
@@ -531,6 +601,7 @@ int main(void)
     TG_RUN(test_depth_limit);
     TG_RUN(test_skip_gone_and_moved);
     TG_RUN(test_instance_check);
+    TG_RUN(test_instance_swapped_during_walk);
     TG_RUN(test_errors_and_budget);
 
     for (int i = 0; i < NKIDS; i++) {
