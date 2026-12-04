@@ -42,12 +42,11 @@
 
 | 경로 | 내용 |
 |---|---|
-| `src/common/` | `/proc`·cgroup 파서, 자기 보호, 할당 없는 문자열 조립 (수집기·데몬 공용) |
-| `src/sampler/` | `tg-sampler`: 스래싱 중에도 버티도록 메모리를 고정하고, 지표를 UDP로 VM 밖에 보내는 수집기 |
+| `src/common/` | `/proc`·cgroup 파서, 자기 보호, 할당 없는 문자열 조립 |
 | `src/daemon/` | `thrash-guard` 데몬: 설정, 안전장치, 후보 탐색, 판단, 로그, 이벤트 루프, 종료 경로 |
 | `packaging/` | 서비스 파일, 설정 예시, sshd 보호 설정 예시 |
-| `lab/` | 실험용 VM, 부하 실행, 수집기와 분석 스크립트 |
 | `tests/` | 단위 테스트와 실제 커널에서 캡처한 `/proc` fixture |
+| `docs/` | 설계, 검증 방법, 실험 환경, 보고서 |
 | `portfolio/` | 프로젝트 소개 문서 |
 
 문서는 [docs/README.md](docs/README.md)에서 찾는다. 목적과 범위는 [docs/plan.md](docs/plan.md), 진행 상황은 [docs/roadmap.md](docs/roadmap.md)에 있다.
@@ -57,7 +56,7 @@
 리눅스(cgroup v2, PSI 활성, 커널 5.14 이상)와 gcc가 필요하다.
 
 ```bash
-make                # glibc 정적 링크 → build/glibc/tg-sampler, build/glibc/thrash-guard
+make                # glibc 정적 링크 → build/glibc/thrash-guard
 make LIBC=musl      # musl 정적 링크 (musl-tools 필요)
 make test           # 단위 테스트 (ASan/UBSan)
 make lint           # cppcheck
@@ -65,12 +64,6 @@ make lint           # cppcheck
 
 서비스 파일은 `dry-run`(실제로 종료하지 않고 판단만 기록)으로 시작한다. 실제 종료는 `--no-dry-run` 옵션으로 켠다. 종료 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
 
-## 수집기 실행 예
+## 실험 도구
 
-```bash
-# VM 밖(수신 측)
-python3 lab/collect/tg_receiver.py --port 9999 --out run.log
-
-# VM 안(측정 대상). mlockall에는 root 또는 충분한 RLIMIT_MEMLOCK이 필요하다.
-sudo ./tg-sampler --dest <수신기 IP>:9999 --interval-ms 250
-```
+스래싱 실험용 VM, 부하 생성기, 수집기와 분석 스크립트(`lab/`, `workload/`, `src/sampler/`)와 측정 원본(`results/`)은 저장소에 올리지 않고 로컬에만 둔다. 보고서가 직접 싣는 요약표와 그래프만 `results/`에서 추적한다. 실험 환경과 결과는 [docs/lab/environment.md](docs/lab/environment.md)와 [docs/reports/](docs/reports/)에 정리돼 있다.

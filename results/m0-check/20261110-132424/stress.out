@@ -1,3 +1,0 @@
-stress-ng: info:  [2066] setting to a 60 second run per stressor
-stress-ng: info:  [2066] dispatching hogs: 2 vm
-stress-ng: info:  [2066] successful run completed in 60.65s (1 min, 0.65 secs)

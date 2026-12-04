@@ -1,80 +1,0 @@
-[15:31:03] 실험 B: arm=none, VM 시작 (IOPS=100)
-active
-# 확인한 뒤 ExecStart의 --dry-run을 --no-dry-run으로 바꿔 실제 종료를 켠다.
-ExecStart=/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --dry-run
-system.slice memory.low=0 current=406MiB
-system.slice/ssh.service memory.low=0 current=9MiB
-user.slice memory.low=0 current=366MiB
-hog-started
-[15:33:43] login #1 1794551622.707952635 0.4 0 | avail=473MiB full=avg10=0.00 containers=1 
-[15:33:53] login #2 1794551633.094007793 0.2 0 | avail=525MiB full=avg10=0.09 containers=1 
-[15:34:03] login #3 1794551643.363304885 0.2 0 | avail=491MiB full=avg10=0.03 containers=1 
-[15:34:11] login #4 1794551651.454192640 0.2 0 | avail=456MiB full=avg10=0.01 containers=1 
-[15:34:21] login #5 1794551661.698917269 0.3 0 | avail=419MiB full=avg10=0.00 containers=1 
-[15:34:32] login #6 1794551672.000048578 0.3 0 | avail=381MiB full=avg10=0.00 containers=1 
-[15:34:46] login #7 1794551680.240149234 6.7 0 | avail=292MiB full=avg10=0.00 containers=1 
-[15:34:57] login #8 1794551696.947255447 0.2 0 | avail=278MiB full=avg10=0.00 containers=1 
-[15:35:05] login #9 1794551707.164201032 -1.4 0 | avail=241MiB full=avg10=0.00 containers=1 
-[15:35:16] login #10 1794551715.756866430 0.5 0 | avail=201MiB full=avg10=0.00 containers=1 
-[15:35:27] login #11 1794551726.337620932 1.6 0 | avail=158MiB full=avg10=0.29 containers=1 
-[15:35:36] login #12 1794551735.871673262 0.2 0 | avail=121MiB full=avg10=3.42 containers=1 
-[15:35:47] login #13 1794551746.121818665 0.9 0 | avail=81MiB full=avg10=1.03 containers=1 
-[15:36:05] login #14 1794551757.061579266 8.2 0 | avail=28MiB full=avg10=0.20 containers=1 
-[15:36:15] login #15 1794551773.277968766 2.2 0 | avail=8MiB full=avg10=0.85 containers=1 
-[15:36:30] login #16 1794551785.549282717 5.0 255 | Connection timed out during banner exchange 
-[15:36:43] login #17 1794551798.500110323 5.0 255 | Connection timed out during banner exchange 
-[15:36:58] login #18 1794551813.546208195 5.0 255 | Connection timed out during banner exchange 
-[15:37:11] login #19 1794551828.601715220 3.0 255 | Connection timed out during banner exchange 
-[15:37:26] login #20 1794551841.620421939 5.0 255 | Connection timed out during banner exchange 
-[15:37:39] login #21 1794551856.668038150 3.0 255 | Connection timed out during banner exchange 
-[15:37:54] login #22 1794551869.740052050 5.0 255 | Connection timed out during banner exchange 
-[15:38:09] login #23 1794551884.792237364 5.0 255 | Connection timed out during banner exchange 
-[15:38:22] login #24 1794551897.662208776 5.0 255 | Connection timed out during banner exchange 
-[15:38:37] login #25 1794551912.700812653 5.0 255 | Connection timed out during banner exchange 
-[15:38:50] login #26 1794551925.886138089 5.0 255 | Connection timed out during banner exchange 
-[15:39:06] login #27 1794551940.940578907 5.1 255 | Connection timed out during banner exchange 
-[15:39:18] login #28 1794551953.937212810 5.0 255 | Connection timed out during banner exchange 
-[15:39:34] login #29 1794551968.980209828 5.0 255 | Connection timed out during banner exchange 
-[15:39:47] login #30 1794551982.067569209 5.0 255 | Connection timed out during banner exchange 
-[15:40:02] login #31 1794551997.107248852 5.0 255 | Connection timed out during banner exchange 
-[15:40:15] login #32 1794552010.088500707 5.0 255 | Connection timed out during banner exchange 
-[15:40:30] login #33 1794552025.129922367 5.0 255 | Connection timed out during banner exchange 
-[15:40:43] login #34 1794552040.199253443 3.0 255 | Connection timed out during banner exchange 
-[15:40:58] login #35 1794552053.220750374 5.1 255 | Connection timed out during banner exchange 
-[15:41:11] login #36 1794552068.301736039 3.0 255 | Connection timed out during banner exchange 
-[15:41:21] login #37 1794552081.323826362 0.0 255 |  
-[15:41:40] login #38 1794552091.366388088 9.1 0 | avail=587MiB full=avg10=1.13 containers=0 
-[15:41:40] hog 종료 감지
-[15:41:58] ==== 결과 수집
---- memory.events
-system.slice low=0 :: low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 
-system.slice/ssh.service low=0 :: low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 
-user.slice low=0 :: low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 
-user.slice/user-1000.slice low=0 :: low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 
---- oom/dmesg
---- daemon
-2026-11-13T06:39:59.954Z info judge calm sys_avg_x100=469
-2026-11-13T06:40:02.893Z info trigger watch start
-2026-11-13T06:40:12.896Z warn judge kill cand=docker-6bddda2118838b2ce3ff384ad75ec52cf5983bf5154bb838fde4b450b2e8b2a3.scope dry_run=1 result=0 sys_avg_x100=1014 avail_x100=0 max_bytes=683745280 growth_bytes=393216 growing=0
-2026-11-13T06:40:12.896Z info judge cand name=docker-6bddda2118838b2ce3ff384ad75ec52cf5983bf5154bb838fde4b450b2e8b2a3.scope max_bytes=683745280 growth_bytes=393216 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-11-13T06:40:14.229Z info trigger watch start
-2026-11-13T06:40:24.230Z info judge skip reason=cooldown sys_avg_x100=1092 avail_x100=0
-2026-11-13T06:40:25.730Z info judge skip reason=no_candidate sys_avg_x100=1051 avail_x100=0
-2026-11-13T06:40:26.230Z info judge skip reason=cooldown sys_avg_x100=1052 avail_x100=0
-2026-11-13T06:40:29.230Z info judge calm sys_avg_x100=451
-2026-11-13T06:40:29.517Z info trigger watch start
-2026-11-13T06:40:39.518Z info judge calm sys_avg_x100=459
-2026-11-13T06:40:41.269Z info trigger watch start
-2026-11-13T06:40:54.020Z info judge calm sys_avg_x100=498
-2026-11-13T06:41:02.069Z info trigger watch start
-2026-11-13T06:41:13.820Z warn judge kill cand=docker-6bddda2118838b2ce3ff384ad75ec52cf5983bf5154bb838fde4b450b2e8b2a3.scope dry_run=1 result=0 sys_avg_x100=1011 avail_x100=0 max_bytes=683745280 growth_bytes=262144 growing=0
-2026-11-13T06:41:13.820Z info judge cand name=docker-6bddda2118838b2ce3ff384ad75ec52cf5983bf5154bb838fde4b450b2e8b2a3.scope max_bytes=683745280 growth_bytes=262144 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-11-13T06:41:21.341Z info trigger watch start
-2026-11-13T06:41:31.342Z info judge calm sys_avg_x100=0
-2026-11-13T06:41:36.509Z info trigger watch start
-2026-11-13T06:41:46.510Z info judge calm sys_avg_x100=0
-2026-11-13T06:41:58.283Z info stats triggers=21 ticks=1031 skips=4 calms=18 kills=0 dry_kills=3 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=7
---- pressure
-some avg10=0.18 avg60=3.37 avg300=3.38 total=20048632
-full avg10=0.18 avg60=3.37 avg300=3.35 total=19813614
-[15:41:59] psi 기록 509줄, 완료

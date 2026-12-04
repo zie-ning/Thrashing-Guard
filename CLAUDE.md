@@ -43,4 +43,5 @@
 - 스래싱 실험은 WSL에서 하지 않는다. Windows용 QEMU + WHPX로 만든 실험용 VM(`lab/vm/`)에서만 한다.
 - WSL은 `networkingMode=mirrored`다. WSL의 `127.0.0.1`로 VM의 SSH(2222)·QMP(4444) 포트에 접속한다.
 - WHPX에서는 게스트 재부팅이 실패한다. VM 재시작은 종료 후 새로 켜는 방식(`lab/vm/reset-run.sh`)으로 한다.
-- VM 이미지(`lab/vm/images/`)는 커밋하지 않는다. 측정 원본 데이터(`results/`)는 모두 `.gitignore`로 처리해 커밋하지 않는다. 요약표와 그래프처럼 보고서가 직접 싣는 파일만 예외로 추적한다.
+- **실험 도구와 측정 원본의 위치:** 저장소 밖 보관 폴더 `C:/thrash-guard-data/`(WSL에서는 `/mnt/c/thrash-guard-data/`)에 `lab/`과 `results/`가 있다. 워크트리에는 이 폴더들이 없으므로, 실험이 필요하면 그곳의 `lab/`을 보관 폴더에서 직접 쓴다(스크립트는 보관 폴더를 저장소 루트로 보고 실행한다). 새 측정 원본도 이 폴더에 둔다. 같은 경로의 파일이 브랜치마다 달랐던 것은 `<파일>.conflict-<워크트리 이름>`으로 함께 있다. 이전 브랜치 버전이고 git 이력에도 있다.
+- VM 이미지(`lab/vm/images/`)는 커밋하지 않는다. 실험 도구(`lab/`, `workload/`, `src/sampler/`)와 측정 원본 데이터(`results/`)는 `.gitignore`로 처리해 커밋하지 않는다. 요약표(md, json)와 그래프(svg, png)처럼 보고서가 직접 싣는 파일만 `results/`에서 예외로 추적한다.

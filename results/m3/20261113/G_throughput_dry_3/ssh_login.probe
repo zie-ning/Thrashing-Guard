@@ -1,39 +1,0 @@
-1794555904.238864162 0.3 0 | avail=482MiB full=avg10=0.00 containers=1 
-1794555914.562411412 0.4 0 | avail=445MiB full=avg10=0.00 containers=1 
-1794555922.929819131 1.2 0 | avail=399MiB full=avg10=0.00 containers=1 
-1794555934.136493626 0.2 0 | avail=436MiB full=avg10=0.00 containers=1 
-1794555944.413691201 0.5 0 | avail=405MiB full=avg10=0.00 containers=1 
-1794555952.763755110 0.2 0 | avail=374MiB full=avg10=0.00 containers=1 
-1794555963.025519657 0.2 0 | avail=335MiB full=avg10=0.00 containers=1 
-1794555973.279702485 0.7 0 | avail=278MiB full=avg10=0.00 containers=1 
-1794555981.847518094 0.2 0 | avail=259MiB full=avg10=0.00 containers=1 
-1794555992.084507161 0.2 0 | avail=221MiB full=avg10=0.00 containers=1 
-1794556002.356506432 0.2 0 | avail=183MiB full=avg10=0.00 containers=1 
-1794556010.414217231 0.3 0 | avail=146MiB full=avg10=0.00 containers=1 
-1794556020.787952600 0.2 0 | avail=107MiB full=avg10=0.00 containers=1 
-1794556031.009724804 0.2 0 | avail=74MiB full=avg10=0.72 containers=1 
-1794556039.056726893 1.7 0 | avail=56MiB full=avg10=0.21 containers=1 
-1794556050.774760739 0.2 0 | avail=28MiB full=avg10=0.07 containers=1 
-1794556061.009596224 5.0 255 | Connection timed out during banner exchange 
-1794556073.829705132 5.0 255 | Connection timed out during banner exchange 
-1794556088.873308578 5.0 255 | Connection timed out during banner exchange 
-1794556101.845793531 5.0 255 | Connection timed out during banner exchange 
-1794556116.919599718 5.0 255 | Connection timed out during banner exchange 
-1794556129.752798012 5.0 255 | Connection timed out during banner exchange 
-1794556144.805608496 5.0 255 | Connection timed out during banner exchange 
-1794556159.846408200 2.9 255 | Connection timed out during banner exchange 
-1794556172.817811841 5.0 255 | Connection timed out during banner exchange 
-1794556187.894389062 2.8 255 | Connection timed out during banner exchange 
-1794556200.750979196 5.0 255 | Connection timed out during banner exchange 
-1794556215.792897480 5.0 255 | Connection timed out during banner exchange 
-1794556228.635328838 5.0 255 | Connection timed out during banner exchange 
-1794556243.684473459 5.0 255 | Connection timed out during banner exchange 
-1794556256.550340033 5.0 255 | Connection timed out during banner exchange 
-1794556271.586608520 5.0 255 | Connection timed out during banner exchange 
-1794556284.407799888 5.0 255 | Connection timed out during banner exchange 
-1794556299.464428497 5.0 255 | Connection timed out during banner exchange 
-1794556312.442904815 5.0 255 | Connection timed out during banner exchange 
-1794556327.495914010 5.0 255 | Connection timed out during banner exchange 
-1794556342.537757130 2.9 255 | Connection timed out during banner exchange 
-1794556355.427429111 2.0 255 |  
-1794556367.488063894 3.5 0 | avail=581MiB full=avg10=0.75 containers=0 

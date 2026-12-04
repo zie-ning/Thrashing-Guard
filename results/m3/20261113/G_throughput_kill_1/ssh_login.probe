@@ -1,18 +1,0 @@
-1794554820.869709465 0.3 0 | avail=487MiB full=avg10=0.00 containers=1 
-1794554831.190102249 0.3 0 | avail=448MiB full=avg10=0.00 containers=1 
-1794554839.398137509 0.3 0 | avail=400MiB full=avg10=0.00 containers=1 
-1794554849.700760154 0.2 0 | avail=443MiB full=avg10=2.58 containers=1 
-1794554859.937349100 0.2 0 | avail=411MiB full=avg10=0.95 containers=1 
-1794554870.167975689 0.2 0 | avail=381MiB full=avg10=0.34 containers=1 
-1794554878.313248078 0.7 0 | avail=317MiB full=avg10=0.12 containers=1 
-1794554889.040868228 0.2 0 | avail=303MiB full=avg10=0.04 containers=1 
-1794554899.284570585 0.2 0 | avail=262MiB full=avg10=0.02 containers=1 
-1794554907.379274772 0.2 0 | avail=227MiB full=avg10=0.00 containers=1 
-1794554917.628727206 0.2 0 | avail=190MiB full=avg10=0.00 containers=1 
-1794554927.889854355 0.4 0 | avail=151MiB full=avg10=0.00 containers=1 
-1794554936.232953603 0.2 0 | avail=115MiB full=avg10=0.00 containers=1 
-1794554946.461528896 1.1 0 | avail=57MiB full=avg10=0.09 containers=1 
-1794554957.649227434 0.2 0 | avail=45MiB full=avg10=0.03 containers=1 
-1794554965.740261503 0.5 0 | avail=29MiB full=avg10=0.01 containers=1 
-1794554976.260565868 5.0 255 | Connection timed out during banner exchange 
-1794554991.314758976 4.1 0 | avail=595MiB full=avg10=7.55 containers=0 
