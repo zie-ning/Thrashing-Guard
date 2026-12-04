@@ -1,6 +1,6 @@
 # Thrash Guard 빌드
 #
-#   make                 # glibc 정적 링크로 tg-sampler, tg-load, thrash-guard 빌드
+#   make                 # glibc 정적 링크로 thrash-guard 빌드
 #   make LIBC=musl       # musl 정적 링크 빌드 (musl-tools 필요)
 #   make test            # 단위 테스트 (ASan/UBSan, 동적 링크)
 #   make test-tsan       # 스레드 데이터 경쟁 검사 (ThreadSanitizer)
@@ -25,8 +25,6 @@ BUILD  := build/$(LIBC)
 TBUILD := build/test
 
 COMMON_SRC := src/common/procfs.c src/common/selfprot.c src/common/fmt.c src/common/cgscan.c
-SAMPLER_SRC := src/sampler/main.c
-LOAD_SRC := workload/tg_load.c
 # 데몬 모듈. main.c를 뺀 나머지는 테스트에도 함께 링크한다.
 DAEMON_LIB_SRC := src/daemon/config.c src/daemon/policy.c src/daemon/targets.c \
                   src/daemon/scanner.c src/daemon/judge.c src/daemon/killer.c src/daemon/log.c \
@@ -34,21 +32,11 @@ DAEMON_LIB_SRC := src/daemon/config.c src/daemon/policy.c src/daemon/targets.c \
                   src/daemon/procpick.c
 DAEMON_SRC := src/daemon/main.c
 
-SAMPLER := $(BUILD)/tg-sampler
-LOAD    := $(BUILD)/tg-load
 DAEMON  := $(BUILD)/thrash-guard
 
 .PHONY: all test test-tsan lint clean
 
-all: $(SAMPLER) $(LOAD) $(DAEMON)
-
-$(SAMPLER): $(COMMON_SRC) $(SAMPLER_SRC) $(wildcard src/common/*.h)
-	@mkdir -p $(@D)
-	$(CC) $(CSTD) $(WARN) $(CFLAGS) $(INC) -static -o $@ $(COMMON_SRC) $(SAMPLER_SRC)
-
-$(LOAD): $(LOAD_SRC)
-	@mkdir -p $(@D)
-	$(CC) $(CSTD) $(WARN) $(CFLAGS) -static -o $@ $(LOAD_SRC)
+all: $(DAEMON)
 
 $(DAEMON): $(COMMON_SRC) $(DAEMON_LIB_SRC) $(DAEMON_SRC) $(wildcard src/common/*.h src/daemon/*.h)
 	@mkdir -p $(@D)
@@ -75,7 +63,6 @@ $(TBUILD)/test_noalloc: tests/test_noalloc.c $(COMMON_SRC) $(DAEMON_LIB_SRC) tes
 
 test: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
-	python3 -m unittest discover -s tests -p 'test_*.py'
 
 # 스레드를 쓰는 모듈(로그 링버퍼, 스캔 스레드)의 데이터 경쟁 검사. ThreadSanitizer는
 # AddressSanitizer와 함께 쓸 수 없어 별도 빌드로 돌린다.
@@ -96,7 +83,7 @@ test-tsan: $(TSAN_TESTS)
 
 lint:
 	cppcheck --enable=warning,performance,portability --std=c11 --error-exitcode=1 \
-	    --inline-suppr --quiet -Isrc/common src tests workload
+	    --inline-suppr --quiet -Isrc/common src tests
 
 clean:
 	rm -rf build

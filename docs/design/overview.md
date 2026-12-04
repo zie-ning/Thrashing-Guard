@@ -147,7 +147,6 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 | 모듈 | 역할 | 상태 |
 |---|---|---|
 | `src/common/procfs`, `selfprot`, `fmt` | `/proc`·cgroup 파서, 자기 보호, 할당 없는 문자열 조립 | 완료 |
-| `src/sampler` | 실험용 수집기 `tg-sampler`(UDP로 VM 밖에 전송) | 완료 |
 | `src/daemon/config` | `key=value` 설정, 검증 | 완료 |
 | `src/daemon/policy` | 유예, 쿨다운, 시간당 상한 | 완료 |
 | `src/daemon/targets`, `scanner` | 후보 cgroup 표, 스캔 스레드 | 완료 (보호 제외 규칙 추가 예정) |
