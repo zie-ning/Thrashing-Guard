@@ -812,6 +812,40 @@ static void test_process_no_escalate_unknown_instance(void)
     }
 }
 
+/*
+ * 판단표(실제 /proc 기준)는 보호가 아니라고 했지만, 하나를 고를 때 그 cgroup에서 보호 프로세스(-1000)를
+ * 봤다면 확인 구간 뒤에도 통째로 확대하지 않는다.
+ */
+static void test_process_no_escalate_after_protected_seen(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+    char a[8];
+    char p[256];
+    int status = 0;
+
+    env_up_with(false);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
+    write_file(p, "-1000\n");
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+    TG_CHECK(wait_exit(big, &status));
+    forget(big);
+    TG_CHECK(eng.confirm.active);
+    TG_CHECK(eng.confirm.saw_protected);
+
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.escalations, 0);
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "") == 0); /* 보호 프로세스가 든 cgroup은 통째로 죽이지 않았다 */
+    TG_CHECK(alive(main_pid));
+    env_down();
+    TG_CHECK(strstr(logbuf, "reason=single_only cand=A why=escalate") != NULL);
+    reap(main_pid);
+}
+
 /* 워커 하나만 죽이고, 그래도 스래싱이면 같은 cgroup을 쿨다운 없이 통째로 확대한다. 정책에는 1회만 센다 */
 static void test_process_kill_then_escalate(void)
 {
@@ -995,6 +1029,7 @@ int main(void)
     TG_RUN(test_trigger_open_failure);
     TG_RUN(test_process_kill_then_escalate);
     TG_RUN(test_process_no_escalate_unknown_instance);
+    TG_RUN(test_process_no_escalate_after_protected_seen);
     TG_RUN(test_process_kill_then_calm);
     TG_RUN(test_process_not_dominant_kills_whole);
     TG_RUN(test_process_dry_run);

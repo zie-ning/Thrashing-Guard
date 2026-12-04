@@ -63,6 +63,7 @@ struct tg_engine {
         uint64_t kill_ns;              /* 종료 시각. 확인이 끝나면 이 시각으로 정책에 1회 기록한다 */
         uint64_t until_ns;             /* 이때까지 결론이 안 나면 확인을 끝낸다 */
         bool have_id;                  /* 아래 신원을 읽었다 */
+        bool saw_protected;            /* 하나를 고를 때 그 cgroup에서 보호 프로세스를 봤다. 그러면 확대하지 않는다 */
         uint64_t dev, ino;             /* 종료한 cgroup의 memory.current. 같은 이름의 새 cgroup과 구별한다 */
     } confirm;
 

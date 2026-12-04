@@ -568,13 +568,6 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, c
         return;
     }
 
-    /* 마지막 프로세스를 읽는 동안 예산을 넘겼을 수 있다. 예산 안에 끝난 판정만 쓴다 */
-    if (tg_now_ns() >= w.deadline_ns) {
-        close(w.top_fd);
-        finish(out, TG_PICK_TIMEOUT, start);
-        return;
-    }
-
     /*
      * 순회 중에 프로세스가 옮겨 가고 같은 이름의 cgroup이 다시 만들어졌을 수 있다. 소속은 경로 문자열로
      * 확인했으므로, 고른 뒤 한 번 더 인스턴스를 확인한다(예전 인스턴스는 비어야 지워지므로 바뀌었으면 버린다).
@@ -587,6 +580,13 @@ void tg_pick_process(int proc_fd, int parent_fd, const char *name, int ref_fd, c
             finish(out, TG_PICK_INCOMPLETE, start);
             return;
         }
+    }
+
+    /* 마지막 확인까지 마친 시각이 예산을 넘었으면 버린다. 예산 안에 끝난 판정만 쓴다 */
+    if (tg_now_ns() >= w.deadline_ns) {
+        close(w.top_fd);
+        finish(out, TG_PICK_TIMEOUT, start);
+        return;
     }
 
     out->pidfd = w.top_fd;

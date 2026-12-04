@@ -342,7 +342,7 @@ enum try_result {
  */
 static enum try_result try_candidate(struct tg_engine *e, const struct tg_targets *t,
                                      const struct tg_decision *d, bool confirming, uint64_t now_ns,
-                                     int *rc)
+                                     int *rc, bool *saw_protected)
 {
     const char *name = e->sbuf.cand[d->cand_index].name;
     const struct tg_target *tgt = tg_targets_find(t, name);
@@ -353,10 +353,11 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     int r;
 
     *rc = 0;
+    *saw_protected = false;
 
     /* ⑤ 하나를 죽여도 안 풀렸다: 같은 cgroup이면 쿨다운 없이 통째로 확대한다 */
     if (confirming && confirm_same(e, name, tgt)) {
-        if (single_only) {
+        if (single_only || e->confirm.saw_protected) {
             log_single_only_skip(e, name, "escalate", NULL);
             return TRY_SKIP;
         }
@@ -401,6 +402,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
         return TRY_WHOLE;
     }
 
+    *saw_protected = pk.nprotected > 0;
     r = dry ? 0 : tg_pidfd_signal(pk.pidfd, SIGKILL);
     tg_pick_release(&pk);
     log_kill(e, d, name, r, dry, "process", NULL, &pk);
@@ -440,7 +442,8 @@ static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct 
     for (;;) {
         const char *name = e->sbuf.cand[d->cand_index].name;
         int rc = 0;
-        enum try_result r = try_candidate(e, t, d, confirming, now_ns, &rc);
+        bool saw_protected = false;
+        enum try_result r = try_candidate(e, t, d, confirming, now_ns, &rc, &saw_protected);
 
         switch (r) {
         case TRY_SKIP:
@@ -464,6 +467,7 @@ static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct 
             if (confirming)
                 confirm_end(e, "other");
             confirm_start(e, name, tg_targets_find(t, name), now_ns);
+            e->confirm.saw_protected = saw_protected;
             return true;
         }
         return false;

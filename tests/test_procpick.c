@@ -504,7 +504,14 @@ static void test_instance_swapped_during_walk(void)
              "Name:\tpython\nPid:\t%ld\nPPid:\t%ld\nRssAnon:\t  600000 kB\n", (long)kids[1], (long)kids[0]);
     unlink(a.fifo);
     TG_CHECK(mkfifo(a.fifo, 0600) == 0);
-    TG_CHECK(pthread_create(&th, NULL, swap_during_walk, &a) == 0);
+    int made = pthread_create(&th, NULL, swap_during_walk, &a);
+    TG_CHECK(made == 0);
+    if (made != 0) {
+        /* 쓰는 쪽이 없으면 피커가 FIFO를 열다 멈추므로 부르지 않는다 */
+        unlink(a.fifo);
+        close(ref);
+        return;
+    }
 
     pick_ref("cand", ref, TG_PICK_BUDGET_NS, &r);
     /* 피커가 status를 열지 않고 끝났더라도 쓰는 쪽이 멈추지 않게 읽는 쪽을 한 번 열어 준다 */
