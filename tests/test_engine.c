@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "engine.h"
@@ -33,6 +34,7 @@ static bool use_io; /* env_up_with가 io 압력 파일을 엔진에 넘긴다 */
 static uint64_t io_us;
 static uint32_t io_cfg_pct = 50; /* 설정의 io_full_pct */
 static bool io_file_exists = true; /* false면 env_up_with가 io 압력 파일을 만들지 않는다 */
+static enum tg_kill_scope scope_cfg = TG_SCOPE_PROCESS; /* 설정의 kill_scope */
 static char mem_path[128];
 static char parent[128];
 static int sig_fd = -1;
@@ -180,6 +182,7 @@ static void env_up_with(bool dry_run)
     cfg.sample_interval_ms = 250;
     cfg.dry_run = dry_run;
     cfg.io_full_pct = io_cfg_pct;
+    cfg.kill_scope = scope_cfg;
 
     loglen = 0;
     logbuf[0] = '\0';
@@ -651,6 +654,342 @@ static void test_trigger_open_failure(void)
         close(fd);
 }
 
+/* ---------- 프로세스 단위 종료 ----------
+ *
+ * pidfd는 실제 프로세스에만 열리므로 잠든 자식을 띄우고, 그 PID 이름으로 가짜 /proc(<root>/proc)을 만든다.
+ * 가짜 cgroup 루트는 <root>라서 후보 A의 경로는 "/cg/A"다. 보호 확인(스캔 스레드)은 실제 /proc을 읽으므로
+ * 자식의 실제 oom_score_adj(0)를 보고 보호되지 않은 것으로 본다.
+ */
+
+static char fake_proc[128];
+
+/* 아직 거두지 않은 자식. fork가 실패하면 이것들을 정리하고 끝낸다 */
+#define MAX_SPAWNED 8
+static pid_t spawned[MAX_SPAWNED];
+
+static void forget(pid_t p)
+{
+    for (int i = 0; i < MAX_SPAWNED; i++)
+        if (spawned[i] == p)
+            spawned[i] = 0;
+}
+
+static void reap(pid_t p)
+{
+    if (p <= 0)
+        return;
+    kill(p, SIGKILL);
+    waitpid(p, NULL, 0);
+    forget(p);
+}
+
+static pid_t spawn_sleeper(void)
+{
+    pid_t p = fork();
+    int slot = -1;
+
+    if (p == 0) {
+        pause();
+        _exit(0);
+    }
+    for (int i = 0; i < MAX_SPAWNED && p > 0; i++) {
+        if (spawned[i] == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        /* -1을 넘기면 reap의 kill(-1)이 다른 프로세스까지 죽인다. 이미 띄운 자식을 거두고 끝낸다 */
+        perror("spawn_sleeper");
+        reap(p);
+        for (int i = 0; i < MAX_SPAWNED; i++)
+            reap(spawned[i]);
+        exit(1);
+    }
+    spawned[slot] = p;
+    return p;
+}
+
+/* 자식이 끝나기를 최대 5초 기다린다. 끝나지 않으면 직접 죽여 거두고 false(테스트가 멈추지 않게 한다) */
+static bool wait_exit(pid_t p, int *status)
+{
+    for (int i = 0; i < 500; i++) {
+        pid_t w = waitpid(p, status, WNOHANG);
+
+        if (w == p)
+            return true;
+        if (w < 0)
+            return false;
+        usleep(10000);
+    }
+    kill(p, SIGKILL);
+    waitpid(p, status, 0);
+    return false;
+}
+
+/* 가짜 프로세스 하나: 소속 cgroup, 부모, RssAnon(KiB). oom_score_adj는 0 */
+static void mk_fake_proc(long pid, const char *cg, long ppid, long anon_kib)
+{
+    char p[256];
+    char v[256];
+
+    snprintf(p, sizeof(p), "%s/%ld", fake_proc, pid);
+    mkdir(p, 0700);
+    snprintf(p, sizeof(p), "%s/%ld/cgroup", fake_proc, pid);
+    snprintf(v, sizeof(v), "0::%s\n", cg);
+    write_file(p, v);
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, pid);
+    write_file(p, "0\n");
+    snprintf(p, sizeof(p), "%s/%ld/status", fake_proc, pid);
+    snprintf(v, sizeof(v), "Name:\tw\nPPid:\t%ld\nRssAnon:\t%ld kB\n", ppid, anon_kib);
+    write_file(p, v);
+}
+
+/* A에 메인(작음)과 워커(big_kib)를 둔다. other_kib > 0이면 워커를 하나 더 둔다 */
+static void setup_workers(pid_t main_pid, pid_t big, long big_kib, pid_t other, long other_kib)
+{
+    char p[256];
+    char v[96];
+    char cmd[300];
+
+    snprintf(cmd, sizeof(cmd), "rm -rf %s && mkdir %s", fake_proc, fake_proc);
+    TG_CHECK(system(cmd) == 0);
+    mk_fake_proc(1, "/init.scope", 0, 1000);
+    mk_fake_proc(main_pid, "/cg/A", 1, 10000);
+    mk_fake_proc(big, "/cg/A", main_pid, big_kib);
+    if (other_kib > 0) {
+        mk_fake_proc(other, "/cg/A", main_pid, other_kib);
+        snprintf(v, sizeof(v), "%ld\n%ld\n%ld\n", (long)main_pid, (long)big, (long)other);
+    } else {
+        snprintf(v, sizeof(v), "%ld\n%ld\n", (long)main_pid, (long)big);
+    }
+    cg_path(p, sizeof(p), "A", "cgroup.procs");
+    write_file(p, v);
+    TG_CHECK(tg_engine_enable_process_kill(&eng, fake_proc, root) == 0);
+    TG_CHECK(strcmp(eng.cg_parent, "/cg") == 0);
+}
+
+static bool alive(pid_t p)
+{
+    pid_t w = waitpid(p, NULL, WNOHANG);
+
+    if (w == p)
+        forget(p); /* 이미 거뒀다 */
+    return w == 0;
+}
+
+/*
+ * 확인 중인 cgroup과 이름은 같아도 다른 인스턴스(다시 만들어짐)이거나 처음 신원을 읽지 못했으면 확대하지 않는다.
+ * 그 후보는 일반 후보처럼 처리된다(여기서는 남은 프로세스가 메인뿐이라 why=main으로 통째 종료).
+ */
+static void test_process_no_escalate_unknown_instance(void)
+{
+    for (int variant = 0; variant < 2; variant++) {
+        pid_t main_pid = spawn_sleeper();
+        pid_t big = spawn_sleeper();
+        int status = 0;
+
+        env_up_with(false);
+        setup_workers(main_pid, big, 300000, 0, 0);
+        tg_engine_trigger(&eng, now_ns);
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+        TG_CHECK(wait_exit(big, &status));
+        forget(big);
+        TG_CHECK(eng.confirm.active);
+        TG_CHECK(eng.confirm.have_id);
+        if (variant == 0)
+            eng.confirm.ino ^= 1; /* 같은 이름으로 다시 만들어진 cgroup을 흉내 낸다 */
+        else
+            eng.confirm.have_id = false; /* 처음 신원을 읽지 못한 경우 */
+
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.escalations, 0);
+        env_down();
+        TG_CHECK(strstr(logbuf, "why=escalate") == NULL);
+        TG_CHECK(strstr(logbuf, "scope=cgroup why=main") != NULL);
+        reap(main_pid);
+    }
+}
+
+/*
+ * 판단표(실제 /proc 기준)는 보호가 아니라고 했지만, 하나를 고를 때 그 cgroup에서 보호 프로세스(-1000)를
+ * 봤다면 확인 구간 뒤에도 통째로 확대하지 않는다.
+ */
+static void test_process_no_escalate_after_protected_seen(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+    char a[8];
+    char p[256];
+    int status = 0;
+
+    env_up_with(false);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
+    write_file(p, "-1000\n");
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+    TG_CHECK(wait_exit(big, &status));
+    forget(big);
+    TG_CHECK(eng.confirm.active);
+    TG_CHECK(eng.confirm.saw_protected);
+
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.escalations, 0);
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "") == 0); /* 보호 프로세스가 든 cgroup은 통째로 죽이지 않았다 */
+    TG_CHECK(alive(main_pid));
+    env_down();
+    TG_CHECK(strstr(logbuf, "reason=single_only cand=A why=escalate") != NULL);
+    reap(main_pid);
+}
+
+/* 워커 하나만 죽이고, 그래도 스래싱이면 같은 cgroup을 쿨다운 없이 통째로 확대한다. 정책에는 1회만 센다 */
+static void test_process_kill_then_escalate(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+    char a[8];
+    char want[64];
+    int status = 0;
+
+    env_up_with(false);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+    TG_CHECK(wait_exit(big, &status));
+    forget(big);
+    TG_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    TG_CHECK(alive(main_pid));
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "") == 0); /* cgroup은 건드리지 않았다 */
+    TG_CHECK(eng.confirm.active);
+    TG_CHECK(tg_engine_watching(&eng)); /* 확인 구간: 새 윈도로 계속 본다 */
+    TG_CHECK_EQ_U64(eng.policy.count, 0);
+
+    /* 그래도 압력이 그대로다: 새 윈도가 차면 통째로 확대한다 */
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.escalations, 1);
+    TG_CHECK_EQ_U64(eng.st.kills, 2);
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "1") == 0);
+    TG_CHECK(!eng.confirm.active);
+    TG_CHECK(!tg_engine_watching(&eng));
+    TG_CHECK_EQ_U64(eng.policy.count, 1); /* 같은 사건이라 1회 */
+    env_down();
+
+    snprintf(want, sizeof(want), "scope=process pid=%ld anon_kib=300000", (long)big);
+    TG_CHECK(strstr(logbuf, want) != NULL);
+    TG_CHECK(strstr(logbuf, "share_x100=9677 nproc=2 pick_us=") != NULL);
+    TG_CHECK(strstr(logbuf, "judge kill cand=A dry_run=0 result=0 scope=cgroup why=escalate") != NULL);
+    TG_CHECK(strstr(logbuf, "judge confirm cand=A outcome=escalate") != NULL);
+    reap(main_pid);
+}
+
+/* 하나만 죽여서 풀리면 확인 구간이 진정으로 끝나고, 종료 시각으로 1회 기록한다 */
+static void test_process_kill_then_calm(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+    uint64_t kill_at;
+
+    env_up_with(false);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+    kill_at = eng.confirm.kill_ns;
+    ticks(8, 0);
+    TG_CHECK(!eng.confirm.active);
+    TG_CHECK(!tg_engine_watching(&eng));
+    TG_CHECK_EQ_U64(eng.policy.count, 1);
+    TG_CHECK_EQ_U64(eng.policy.kill_ns[0], kill_at);
+    TG_CHECK_EQ_U64(eng.st.escalations, 0);
+    env_down();
+    TG_CHECK(strstr(logbuf, "judge confirm cand=A outcome=calm") != NULL);
+    reap(big);
+    reap(main_pid);
+}
+
+/* 1등이 절반 미만이면 지금처럼 통째로 종료하고 이유를 남긴다 */
+static void test_process_not_dominant_kills_whole(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t w1 = spawn_sleeper();
+    pid_t w2 = spawn_sleeper();
+    char a[8];
+
+    env_up_with(false);
+    setup_workers(main_pid, w1, 200000, w2, 200000);
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 0);
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "1") == 0);
+    TG_CHECK(alive(w1) && alive(w2));
+    TG_CHECK(!eng.confirm.active);
+    TG_CHECK_EQ_U64(eng.policy.count, 1);
+    env_down();
+    TG_CHECK(strstr(logbuf, "scope=cgroup why=not_dominant") != NULL);
+    reap(w1);
+    reap(w2);
+    reap(main_pid);
+}
+
+/* dry-run도 실제 모드와 같은 흐름을 기록한다(하나 → 확인 → 통째 확대). 아무도 죽이지 않는다 */
+static void test_process_dry_run(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+
+    env_up_with(true);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+    TG_CHECK(alive(big));
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.dry_kills, 2);
+    TG_CHECK_EQ_U64(eng.st.escalations, 1);
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    TG_CHECK_EQ_U64(eng.policy.count, 1);
+    TG_CHECK(alive(big) && alive(main_pid));
+    env_down();
+    TG_CHECK(strstr(logbuf, "judge kill cand=A dry_run=1 result=0 scope=process") != NULL);
+    TG_CHECK(strstr(logbuf, "judge kill cand=A dry_run=1 result=0 scope=cgroup why=escalate") != NULL);
+    reap(big);
+    reap(main_pid);
+}
+
+/* kill_scope=cgroup이면 프로세스를 읽지 않고 지금처럼 통째로 종료한다 */
+static void test_scope_cgroup(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+
+    scope_cfg = TG_SCOPE_CGROUP;
+    env_up_with(true);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    tg_engine_trigger(&eng, now_ns);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
+    TG_CHECK_EQ_U64(eng.st.proc_kills, 0);
+    TG_CHECK(!eng.confirm.active);
+    TG_CHECK(!tg_engine_watching(&eng));
+    TG_CHECK(tg_engine_enable_process_kill(&eng, fake_proc, "/elsewhere") == -EXDEV);
+    env_down();
+    scope_cfg = TG_SCOPE_PROCESS;
+    TG_CHECK(strstr(logbuf, "scope=cgroup why=scope_cgroup") != NULL);
+    reap(big);
+    reap(main_pid);
+}
+
 int main(void)
 {
     /* 어떤 스레드(로그, 스캔)보다 먼저 신호를 막는다. 데몬 시작 순서와 같다 */
@@ -666,6 +1005,7 @@ int main(void)
     snprintf(io_path, sizeof(io_path), "%s/io", root);
     snprintf(mem_path, sizeof(mem_path), "%s/meminfo", root);
     snprintf(parent, sizeof(parent), "%s/cg", root);
+    snprintf(fake_proc, sizeof(fake_proc), "%s/proc", root);
 
     TG_RUN(test_sample_collect);
     TG_RUN(test_io_path_decides);
@@ -687,6 +1027,13 @@ int main(void)
     TG_RUN(test_loop_signal_stops);
     TG_RUN(test_loop_trigger_then_stop);
     TG_RUN(test_trigger_open_failure);
+    TG_RUN(test_process_kill_then_escalate);
+    TG_RUN(test_process_no_escalate_unknown_instance);
+    TG_RUN(test_process_no_escalate_after_protected_seen);
+    TG_RUN(test_process_kill_then_calm);
+    TG_RUN(test_process_not_dominant_kills_whole);
+    TG_RUN(test_process_dry_run);
+    TG_RUN(test_scope_cgroup);
 
     {
         char cmd[128];

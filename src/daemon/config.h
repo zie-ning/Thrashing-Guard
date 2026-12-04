@@ -29,6 +29,15 @@
 #define TG_CFG_MATCH_CAP 512      /* target_match 문자열 용량(NUL 포함) */
 #define TG_MAX_WINDOW_SAMPLES 256 /* 지속 판단 고정 배열의 최대 칸 수. 후보 32개 x 2배열이 mlock되므로 작게 둔다 */
 
+/*
+ * 종료 단위. PROCESS면 후보 cgroup 안에서 원인 프로세스 하나만 종료하고, 확실하지 않으면 cgroup을 통째로
+ * 종료한다. CGROUP이면 언제나 통째로 종료한다(이전 동작). docs/design/process-kill.md
+ */
+enum tg_kill_scope {
+    TG_SCOPE_PROCESS = 0,
+    TG_SCOPE_CGROUP = 1,
+};
+
 struct tg_config {
     /* 감시·종료 대상 구역. 이 cgroup의 memory.pressure를 감시하고 그 하위만 종료한다 */
     char target_parent[TG_CFG_PATH_CAP];
@@ -60,6 +69,9 @@ struct tg_config {
     uint32_t startup_grace_sec;
     uint32_t cooldown_sec;
     uint32_t max_kills_per_hour;
+
+    /* 종료 단위(kill_scope = process | cgroup) */
+    enum tg_kill_scope kill_scope;
 
     /* 종료 여부. 설정 파일에서는 끌 수 없고 CLI --no-dry-run으로만 끈다 */
     bool dry_run;

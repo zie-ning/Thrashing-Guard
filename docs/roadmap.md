@@ -66,12 +66,12 @@ VM 검증(2026-11-13, 원본 `results/m3/20261113/`): 서비스 기동, 컨테�
 
 ## 후속 (M5, M7)
 
-- **개선 기능(M5)**: 대상 구역 `full`을 함께 보는 복합 판단, 단계적 대응(`memory.high` 감속, SIGTERM 후 SIGKILL), 종료 직전 스냅샷, 종료 후 `process_mrelease`, oomd식 3계층 선택과 prefer/avoid 우선순위
+- **개선 기능(M5)**: 프로세스 단위 종료(구현, VM 검증 완료, [design/process-kill.md](design/process-kill.md)), 감지 지연 단축(평소에도 기록해 두기, 기존 기록 재생으로 효과 확인), 대상 구역 `full`을 함께 보는 복합 판단, 단계적 대응(`memory.high` 감속, SIGTERM 후 SIGKILL), 종료 직전 스냅샷, 종료 후 `process_mrelease`, oomd식 3계층 선택과 prefer/avoid 우선순위
 - **확장(M7)**: 기존 도구와의 비교(systemd-oomd, earlyoom, MGLRU `min_ttl_ms`), swap이 있는 환경, 메모리 크기·커널 버전·실행 형태 조합, 실제 클라우드 인스턴스(t3.micro) 측정(AWS 리소스 생성 전 별도 확인), eBPF·커널 패치 같은 심화 연구
 
 ## 미결 사항
 
-- 컨테이너 런타임별 실제 cgroup 이름(기본 `target_match`는 임시)
+- Podman 컨테이너의 실제 cgroup 이름(기본 `target_match`의 `libpod-*.scope`는 미확인. Docker는 VM에서 확인함)
 - PSI 트리거 등록 실패 시 동작(제안: 시작 거부)
 - M4 본 실행에서 재확인: T0·해소를 SSH 프로브 기준(3번 연속 실패, 5번 연속 성공)으로 바꿨고 이 연속 횟수는 예비 실행 10개를 보고 정한 임시값이다([validation/measurement.md](validation/measurement.md) 1절)
 - 공개 시점의 라이선스(oomd가 GPL-2.0이므로 코드는 가져오지 않는다)

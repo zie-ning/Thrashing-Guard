@@ -52,7 +52,7 @@ flowchart TD
 
 | 설정 | 의미 | 성격 |
 |---|---|---|
-| `target_match` | 여기까지만 죽일 수 있다(허용 범위) | 허용 목록. 데몬 설정에 이름 패턴을 쉼표로 적는다(`*`만 특별). 기본값은 컨테이너 런타임의 cgroup 이름(`docker-*.scope,libpod-*.scope,cri-containerd-*.scope,crio-*.scope`, 임시, VM에서 확인 필요). 서비스를 후보로 쓰려면 이름을 직접 적고, 전부 쓰려면 `*`를 적는다 |
+| `target_match` | 여기까지만 죽일 수 있다(허용 범위) | 허용 목록. 데몬 설정에 이름 패턴을 쉼표로 적는다(`*`만 특별). 기본값은 Docker와 Podman 컨테이너의 cgroup 이름(`docker-*.scope,libpod-*.scope`. Docker는 VM에서 확인했고 Podman은 미확인). Kubernetes는 지원하지 않는다([design/process-kill.md](process-kill.md) 3절). 서비스를 후보로 쓰려면 이름을 직접 적고, 전부 쓰려면 `*`를 적는다 |
 | 보호(`OOMScoreAdjust=-1000`) | 그 안에서도 이건 죽이지 않는다(예외) | 거부 목록. 각 서비스 설정에 적는다 |
 
 두 장치는 실패하는 방식이 달라 겹쳐 쓴다. 허용 범위에 필수 서비스가 잘못 들어가도 보호 표시가 막고, 보호 표시를 빠뜨려도 허용 범위 밖이면 후보가 아니다.
@@ -71,6 +71,7 @@ flowchart TD
 ## 4. 어떻게 종료하나
 
 MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 쓴다(희생자 선택은 3절).
+기본 설정(`kill_scope=process`)에서는 그 전에 cgroup 안에서 원인 프로세스 하나만 종료할 수 있는지 확인하고, 확실할 때만 그 프로세스에 pidfd로 SIGKILL을 보낸다. 아래 `cgroup.kill`은 확실하지 않을 때의 통째 종료다([design/process-kill.md](process-kill.md)).
 
 `cgroup.kill`은 같은 SIGKILL을 cgroup 안의 모든 프로세스에 **커널이 한꺼번에 전달**하는 기능이다(리눅스 5.14 이상). pid 목록을 읽지 않아 스래싱 중에도 파일 쓰기 한 번으로 끝나고,
 목록을 읽은 뒤 새로 생긴 프로세스를 놓치거나 pid가 재사용되어 엉뚱한 프로세스를 죽일 위험이 없다.
@@ -81,7 +82,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 엔진은 샘플링할 때 열어 둔 `memory.current` fd와 종료 직전에 같은 이름으로 다시 찾은 cgroup의 `memory.current`가 같은 파일인지 확인한 뒤에만 쓴다(그 사이 같은 이름으로 cgroup이 다시 만들어진 경우 방지). 확인과 쓰기는 한 번 연 디렉터리 핸들로 한다. 반환 성공은 "신호를 전달했다"까지이고 종료 확인은 PSI가 가라앉는지로 한다.
 
 **`oom_kill`은 MVP에서 뺀다**: `/proc/sysrq-trigger`에 `f`를 써 커널 OOM killer를 실행하는 방식인데, 커널이 시스템 전체에서 고르므로 `target_parent` 아래만 종료한다는 안전 원칙과 맞지 않고
-3절의 선택 규칙도 쓰지 못하며, 세부 동작도 확인하지 못했다. 필수와 문제 프로세스가 한 cgroup에 섞인 경우의 보완책은 후속(M5)에서 범위 문제와 함께 설계한다.
+3절의 선택 규칙도 쓰지 못하며, 세부 동작도 확인하지 못했다. cgroup 안의 원인 프로세스 하나만 종료하는 방식(필수와 문제 프로세스가 섞인 경우 포함)은 [design/process-kill.md](process-kill.md)에서 설계하고 구현했다.
 
 **종료와 CPU**: 두 방식 모두 "파일에 쓴다"는 것은 시스템 콜이다. 데몬 스레드가 CPU를 받아 `write()`를 실행하면 커널이 그 호출 안에서 대상에 SIGKILL을 표시하고 깨운다(별도 커널 프로세스가 파일을 감시하는 구조가 아니다).
 실제로 사라지는 것은 대상이 CPU를 받아 종료 처리를 마친 뒤이고, 디스크 입출력을 기다리는 상태의 대상은 그 대기가 끝나야 한다. 그래서 CPU가 포화되면 `write()` 시작과 대상의 종료가 모두 늦어질 수 있다.
@@ -127,7 +128,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 
 - **dry-run이 기본**이다. 판단만 기록하고 종료하지 않으며, 가상 종료로 쿨다운과 상한을 소모해 실제 모드와 같은 동작을 보여 준다. 끄는 것은 CLI `--no-dry-run`만 가능하다.
 - 시작 직후 **유예**, 종료 후 **쿨다운**, **시간당 종료 상한**.
-- **보호된 cgroup과 낡은 표**: `oom_score_adj=-1000`인 프로세스가 든 cgroup(하위 포함)은 후보에서 빠지고, 확인하지 못해도 보호로 본다. 후보 표의 보호 상태가 10초보다 오래됐으면 종료하지 않는다([design/protection.md](protection.md)).
+- **보호된 cgroup과 낡은 표**: `oom_score_adj=-1000`인 프로세스가 든 cgroup(하위 포함)은 통째로 종료하지 않고, 확인하지 못해도 보호로 본다. `kill_scope=process`면 그런 cgroup에서도 원인 프로세스 하나만은 종료할 수 있고, 안 되면 건너뛰고 다음 후보로 간다([design/process-kill.md](process-kill.md) 10절). `kill_scope=cgroup`이면 후보에서 뺀다. 후보 표의 보호 상태가 10초보다 오래됐으면 종료하지 않는다([design/protection.md](protection.md)).
 - 설정 파일에 모르는 키가 있으면 시작을 거부한다(오타로 안전장치가 꺼지는 것을 막기 위해). 우선순위는 기본값, 설정 파일, CLI 순이다.
 - 같은 사유의 건너뜀은 관찰 한 번에 한 번만 알려 로그가 넘치지 않게 한다.
 
@@ -138,6 +139,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 | [design/victim-selection.md](victim-selection.md) | 희생자 선택(왜 압력이 아니라 사용량인가, 규칙, 예시, 대안, 한계) |
 | [design/protection.md](protection.md) | 보호 설계: 필수 프로세스 보호(종료·회수), 데몬 자기 보호(`mlockall` 등), 후보 스캔 구조 |
 | [design/log-ringbuffer.md](log-ringbuffer.md) | 로그 링버퍼와 기록 스레드(락 없는 구조, eventfd) |
+| [design/process-kill.md](process-kill.md) | 프로세스 단위 종료(구현, VM 검증 완료): cgroup 안에서 원인 프로세스 하나만 종료하는 조건과 방법 |
 | [validation/measurement.md](../validation/measurement.md) | 측정 정의와 규칙 |
 
 ## 8. 코드 구성과 상태

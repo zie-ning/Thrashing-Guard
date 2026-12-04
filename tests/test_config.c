@@ -32,6 +32,7 @@ static void test_defaults(void)
     TG_CHECK_EQ_U64(c.startup_grace_sec, 30);
     TG_CHECK_EQ_U64(c.cooldown_sec, 60);
     TG_CHECK_EQ_U64(c.max_kills_per_hour, 3);
+    TG_CHECK(c.kill_scope == TG_SCOPE_PROCESS);
     TG_CHECK(c.dry_run);
     TG_CHECK(c.mlock);
     TG_CHECK(c.oom_score_adj == -1000);
@@ -185,6 +186,20 @@ static void test_io_keys(void)
     TG_CHECK(parse("io_mem_avail_pct=101\n", &c, &e) == -EINVAL);
 }
 
+static void test_kill_scope(void)
+{
+    struct tg_config c;
+    struct tg_cfg_err e;
+
+    TG_CHECK(parse("kill_scope = cgroup\n", &c, &e) == 0);
+    TG_CHECK(c.kill_scope == TG_SCOPE_CGROUP);
+    TG_CHECK(parse("kill_scope=process\n", &c, &e) == 0);
+    TG_CHECK(c.kill_scope == TG_SCOPE_PROCESS);
+    TG_CHECK(parse("kill_scope=pod\n", &c, &e) == -EINVAL);
+    TG_CHECK(strcmp(e.key, "kill_scope") == 0);
+    TG_CHECK(parse("kill_scope=\n", &c, &e) == -EINVAL);
+}
+
 static void test_target_match(void)
 {
     struct tg_config c;
@@ -336,6 +351,7 @@ int main(void)
     TG_RUN(test_bad_values);
     TG_RUN(test_bad_syntax);
     TG_RUN(test_io_keys);
+    TG_RUN(test_kill_scope);
     TG_RUN(test_target_match);
     TG_RUN(test_dry_run_policy);
     TG_RUN(test_validate);

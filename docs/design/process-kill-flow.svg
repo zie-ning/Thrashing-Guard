@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="910" viewBox="0 0 960 910" font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, sans-serif">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="#495057" stroke-width="1.5"/></marker></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<rect x="200" y="30" width="360" height="70" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="1.5"/>
+<rect x="200" y="140" width="360" height="70" rx="10" fill="#e5dbff" stroke="#6741d9" stroke-width="1.5"/>
+<rect x="200" y="250" width="360" height="70" rx="10" fill="#e5dbff" stroke="#6741d9" stroke-width="1.5"/>
+<rect x="200" y="360" width="360" height="70" rx="10" fill="#e5dbff" stroke="#6741d9" stroke-width="1.5"/>
+<rect x="200" y="470" width="360" height="70" rx="10" fill="#e5dbff" stroke="#6741d9" stroke-width="1.5"/>
+<rect x="200" y="580" width="360" height="70" rx="10" fill="#c3fae8" stroke="#0c8599" stroke-width="1.5"/>
+<rect x="200" y="690" width="360" height="70" rx="10" fill="#e5dbff" stroke="#6741d9" stroke-width="1.5"/>
+<rect x="200" y="800" width="360" height="70" rx="10" fill="#c3fae8" stroke="#0c8599" stroke-width="1.5"/>
+<rect x="680" y="140" width="240" height="620" rx="10" fill="#ffd8a8" stroke="#d9480f" stroke-width="1.5"/>
+<polyline points="380.0,104 380.0,136" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="380.0,214 380.0,246" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="380.0,324 380.0,356" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="380.0,434 380.0,466" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="380.0,544 380.0,576" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="380.0,654 380.0,686" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="380.0,764 380.0,796" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="564,175.0 676,175.0" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="564,285.0 676,285.0" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="564,395.0 676,395.0" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="564,505.0 676,505.0" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="564,725.0 676,725.0" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<polyline points="196,725.0 60,725.0 60,65.0 196,65.0" fill="none" stroke="#495057" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="380.0" y="53.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">스래싱 감지</text>
+<text x="380.0" y="77.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">후보 cgroup 하나 선택</text>
+<text x="380.0" y="163.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">① oom.group = 1 인가?</text>
+<text x="380.0" y="187.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(앱이 묶음 종료를 원함)</text>
+<text x="380.0" y="273.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">② 프로세스 정보를 다 읽었나?</text>
+<text x="380.0" y="297.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(하위 cgroup 포함, 1초 안)</text>
+<text x="380.0" y="383.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">③ 1등이 주 프로세스인가?</text>
+<text x="380.0" y="407.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(부모가 cgroup 밖)</text>
+<text x="380.0" y="493.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">④ 1등 몫이 절반 이상인가?</text>
+<text x="380.0" y="517.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(익명 메모리 합계 대비)</text>
+<text x="380.0" y="603.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">1등 프로세스만 종료</text>
+<text x="380.0" y="627.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(pidfd로 SIGKILL)</text>
+<text x="380.0" y="713.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">확인 구간: 스래싱이 계속되나?</text>
+<text x="380.0" y="737.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(종료 뒤 새로 관찰해 다시 고름)</text>
+<text x="380.0" y="835.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">진정 → 쿨다운</text>
+<text x="800.0" y="402.0" text-anchor="middle" dominant-baseline="central" font-size="18" fill="#1e1e1e">cgroup 통째 종료</text>
+<text x="800.0" y="426.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">(cgroup.kill)</text>
+<text x="800.0" y="474.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">보호 cgroup이면</text>
+<text x="800.0" y="498.0" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#1e1e1e">건너뛰고 다음 후보</text>
+<text x="390.0" y="232" font-size="15" fill="#495057">아니오</text>
+<text x="390.0" y="342" font-size="15" fill="#495057">예</text>
+<text x="390.0" y="452" font-size="15" fill="#495057">아니오</text>
+<text x="390.0" y="562" font-size="15" fill="#495057">예</text>
+<text x="390.0" y="782" font-size="15" fill="#495057">아니오</text>
+<text x="580" y="163.0" font-size="15" fill="#495057">예</text>
+<text x="580" y="273.0" font-size="15" fill="#495057">아니오</text>
+<text x="580" y="383.0" font-size="15" fill="#495057">예</text>
+<text x="580" y="493.0" font-size="15" fill="#495057">아니오</text>
+<text x="580" y="713.0" font-size="15" fill="#495057">같은 cgroup</text>
+<text x="70" y="713.0" font-size="15" fill="#495057">다른 cgroup</text>
+</svg>

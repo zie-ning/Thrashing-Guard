@@ -28,7 +28,7 @@ static bool name_ok(const char *name)
 }
 
 /* dfd 아래 memory.current가 ref_fd와 같은 파일인가 */
-static int same_cgroup(int dfd, int ref_fd)
+int tg_cgroup_same(int dfd, int ref_fd)
 {
     struct stat a;
     struct stat b;
@@ -63,7 +63,7 @@ int tg_kill_cgroup_checked(int parent_fd, const char *name, int ref_fd)
         return -errno;
 
     if (ref_fd >= 0) {
-        rc = same_cgroup(dfd, ref_fd);
+        rc = tg_cgroup_same(dfd, ref_fd);
         if (rc != 0) {
             close(dfd);
             return rc;
