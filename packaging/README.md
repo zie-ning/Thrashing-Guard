@@ -4,7 +4,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `thrash-guard.service` | 데몬 서비스 파일(dry-run 시작, 재시작, 자기 보호, `CPUWeight`) |
+| `thrash-guard.service` | 데몬 서비스 파일(실제 종료로 시작, 재시작, 자기 보호, `CPUWeight`) |
 | `thrash-guard.conf` | 설정 예시(모두 기본값, 주석 처리) |
 | `dropins/sshd.service.d/protect.conf` | sshd 종료 보호(`OOMScoreAdjust=-1000`). `MemoryLow=`는 효과가 입증되지 않아 주석 처리한 선택 항목 |
 

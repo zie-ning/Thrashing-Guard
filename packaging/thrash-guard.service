@@ -6,8 +6,8 @@
 #   install -m 0644 packaging/thrash-guard.service /etc/systemd/system/thrash-guard.service
 #   systemctl daemon-reload && systemctl enable --now thrash-guard
 #
-# 처음에는 dry-run(판단만 기록)으로 시작한다. 로그(`journalctl -u thrash-guard`)로 후보와 판단을
-# 확인한 뒤 ExecStart의 --dry-run을 --no-dry-run으로 바꿔 실제 종료를 켠다.
+# 서비스는 실제 종료(--no-dry-run)로 시작한다. 종료 없이 판단만 확인하려면 ExecStart의
+# --no-dry-run을 --dry-run으로 바꾸고 로그(`journalctl -u thrash-guard`)로 후보와 판단을 본다.
 # 아래 값은 모두 임시이며 VM 실험으로 확인한다(docs/design/overview.md 4절).
 
 # 이 서비스가 무엇이고 언제 시작하나
@@ -20,7 +20,7 @@ After=local-fs.target
 # 실행 방법
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --dry-run
+ExecStart=/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --no-dry-run
 
 # 비정상 종료하면 다시 켠다. 데몬이 죽은 채로 남으면 안전장치가 조용히 사라진다.
 # SIGTERM·SIGINT로 정상 종료한 경우(종료 코드 0)는 다시 켜지 않는다.

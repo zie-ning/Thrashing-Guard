@@ -81,7 +81,7 @@ sudo systemctl enable --now thrash-guard
 journalctl -u thrash-guard -f
 ```
 
-서비스는 판단만 기록하고 종료하지 않는 `dry-run`으로 시작한다. 로그를 확인한 뒤 `/etc/systemd/system/thrash-guard.service`의 `--dry-run`을 `--no-dry-run`으로 바꾸고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행하면 실제 종료가 켜진다.
+서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 종료 없이 판단만 확인하려면 `/etc/systemd/system/thrash-guard.service`의 `--no-dry-run`을 `--dry-run`으로 바꾸고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다.
 
 기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
 
