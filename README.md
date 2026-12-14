@@ -59,17 +59,23 @@
 # 컴파일러(gcc)와 make를 설치한다 (Ubuntu)
 sudo apt install build-essential
 
+# 종료 후보의 부모 cgroup에 memory 컨트롤러가 켜져 있는지 확인한다 (memory가 출력돼야 한다)
+grep -w memory /sys/fs/cgroup/system.slice/cgroup.subtree_control
+
 # 소스를 컴파일해 정적 링크 실행 파일 build/glibc/thrash-guard를 만든다
 make
 
 # 실행 파일을 시스템 관리 프로그램 위치에 복사한다 (0755: root만 수정, 누구나 실행)
 sudo install -m 0755 build/glibc/thrash-guard /usr/local/sbin/thrash-guard
 
-# 설정 파일을 복사한다 (-D: 없는 폴더를 만든다, 0644: root만 수정, 누구나 읽기)
-sudo install -D -m 0644 packaging/thrash-guard.conf /etc/thrash-guard/thrash-guard.conf
+# 설정 파일이 없을 때만 복사한다. 직접 고친 설정은 덮어쓰지 않는다 (-D: 없는 폴더를 만든다, 0644: root만 수정)
+[ -f /etc/thrash-guard/thrash-guard.conf ] || sudo install -D -m 0644 packaging/thrash-guard.conf /etc/thrash-guard/thrash-guard.conf
 
 # 서비스 파일을 systemd가 읽는 위치에 복사한다
 sudo install -m 0644 packaging/thrash-guard.service /etc/systemd/system/thrash-guard.service
+
+# (선택) 종료 없이 판단만 먼저 보려면, 시작하기 전에 아래 줄의 맨 앞 #을 지우고 실행한다
+# sudo sed -i '/^ExecStart=/s/--no-dry-run/--dry-run/' /etc/systemd/system/thrash-guard.service
 
 # systemd가 서비스 파일을 다시 읽게 한다
 sudo systemctl daemon-reload
@@ -78,9 +84,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now thrash-guard
 
 # 데몬의 로그를 이어서 본다 (Ctrl+C는 보기만 끝내고 데몬은 계속 돈다)
-journalctl -u thrash-guard -f
+sudo journalctl -u thrash-guard -f
 ```
 
-서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 종료 없이 판단만 확인하려면 `/etc/systemd/system/thrash-guard.service`의 `--no-dry-run`을 `--dry-run`으로 바꾸고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다.
+서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 이미 켠 뒤에 판단만 보려면 위의 `sed` 명령을 실행하고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다. 실제 종료로 돌아갈 때는 `--dry-run`을 `--no-dry-run`으로 되돌리고 같은 명령을 실행한다.
+
+`grep`에서 아무것도 출력되지 않으면 실제 종료 모드는 시작을 거부한다. `/etc/systemd/system.conf`의 `[Manager]`에 `DefaultMemoryAccounting=yes`를 적고 재부팅한 뒤 다시 확인한다. 이 설정은 파일에 남으므로 이후 재부팅에도 유지된다.
 
 기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
