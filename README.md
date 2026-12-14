@@ -84,7 +84,3 @@ journalctl -u thrash-guard -f
 서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 종료 없이 판단만 확인하려면 `/etc/systemd/system/thrash-guard.service`의 `--no-dry-run`을 `--dry-run`으로 바꾸고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다.
 
 기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
-
-## 실험 도구
-
-스래싱 실험용 VM, 부하 생성기, 수집기와 분석 스크립트(`lab/`, `workload/`, `src/sampler/`)와 측정 원본(`results/`)은 저장소에 올리지 않고 로컬에만 둔다. 보고서가 직접 싣는 요약표와 그래프만 `results/`에서 추적한다. 실험 환경과 결과는 [docs/lab/environment.md](docs/lab/environment.md)와 [docs/reports/](docs/reports/)에 정리돼 있다.
