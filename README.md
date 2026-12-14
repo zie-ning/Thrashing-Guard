@@ -61,6 +61,9 @@ sudo apt install build-essential
 
 # 종료 후보의 부모 cgroup에 memory 컨트롤러가 켜져 있는지 확인한다 (memory가 출력돼야 한다)
 grep -w memory /sys/fs/cgroup/system.slice/cgroup.subtree_control
+# 아무것도 출력되지 않으면 여기서 멈춘다. /etc/systemd/system.conf의 [Manager]에
+# DefaultMemoryAccounting=yes를 적고 재부팅한 뒤(설정은 파일에 남아 유지된다), 위 명령에서
+# memory가 출력되는 것을 확인하고 이어서 진행한다. 없으면 실제 종료 모드는 시작을 거부한다
 
 # 소스를 컴파일해 정적 링크 실행 파일 build/glibc/thrash-guard를 만든다
 make
@@ -88,7 +91,5 @@ sudo journalctl -u thrash-guard -f
 ```
 
 서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 이미 켠 뒤에 판단만 보려면 위의 `sed` 명령을 실행하고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다. 실제 종료로 돌아갈 때는 `--dry-run`을 `--no-dry-run`으로 되돌리고 같은 명령을 실행한다.
-
-`grep`에서 아무것도 출력되지 않으면 실제 종료 모드는 시작을 거부한다. `/etc/systemd/system.conf`의 `[Manager]`에 `DefaultMemoryAccounting=yes`를 적고 재부팅한 뒤 다시 확인한다. 이 설정은 파일에 남으므로 이후 재부팅에도 유지된다.
 
 기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
