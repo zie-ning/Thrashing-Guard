@@ -53,61 +53,37 @@
 
 ## 설치와 설정
 
-리눅스(cgroup v2, PSI 활성, 커널 5.14 이상, systemd)와 gcc, make가 필요하다. Ubuntu에서는 `sudo apt install build-essential`로 gcc와 make를 설치한다. 아래 명령은 모두 저장소 최상위 폴더에서 실행한다.
-
-### 1. 빌드
+리눅스(cgroup v2, PSI 활성, 커널 5.14 이상, systemd)가 필요하다. 저장소 최상위 폴더에서 순서대로 실행한다.
 
 ```bash
+# 컴파일러(gcc)와 make를 설치한다 (Ubuntu)
+sudo apt install build-essential
+
+# 소스를 컴파일해 정적 링크 실행 파일 build/glibc/thrash-guard를 만든다
 make
-```
 
-glibc를 정적 링크한 실행 파일이 `build/glibc/thrash-guard`에 만들어진다. `make LIBC=musl`(musl-tools 필요)로 빌드하면 `build/musl/thrash-guard`에 만들어지며, 이때는 아래 설치 명령의 경로도 바꾼다. `make test`(단위 테스트, ASan/UBSan)와 `make lint`(cppcheck)는 선택이다.
-
-### 2. 직접 실행해 확인 (선택)
-
-```bash
-sudo ./build/glibc/thrash-guard --config packaging/thrash-guard.conf --dry-run
-```
-
-`dry-run`은 판단만 기록하고 아무것도 종료하지 않는다. 로그는 터미널에 출력되며 `Ctrl+C`로 끝낸다.
-
-### 3. 설치
-
-```bash
+# 실행 파일을 시스템 관리 프로그램 위치에 복사한다 (0755: root만 수정, 누구나 실행)
 sudo install -m 0755 build/glibc/thrash-guard /usr/local/sbin/thrash-guard
+
+# 설정 파일을 복사한다 (-D: 없는 폴더를 만든다, 0644: root만 수정, 누구나 읽기)
 sudo install -D -m 0644 packaging/thrash-guard.conf /etc/thrash-guard/thrash-guard.conf
+
+# 서비스 파일을 systemd가 읽는 위치에 복사한다
 sudo install -m 0644 packaging/thrash-guard.service /etc/systemd/system/thrash-guard.service
-```
 
-기본 종료 후보는 `system.slice` 아래의 Docker·Podman 컨테이너다. 일반 서비스를 후보로 쓰려면 `/etc/thrash-guard/thrash-guard.conf`의 `target_match`를 고친다. 종료하면 안 되는 서비스에는 `OOMScoreAdjust=-1000`을 설정한다. 자세한 내용은 [packaging/README.md](packaging/README.md)에 있다.
-
-### 4. 서비스 실행
-
-```bash
-sudo systemctl daemon-reload                 # systemd가 서비스 파일을 읽는다
-sudo systemctl enable --now thrash-guard     # 부팅 시 자동 시작 등록 + 지금 시작
-systemctl status thrash-guard                # active (running)인지 확인
-journalctl -u thrash-guard -f                # 로그 확인
-```
-
-### 5. 실제 종료 켜기
-
-서비스는 `dry-run`으로 시작한다. 로그로 후보와 판단을 확인한 뒤, `sudoedit /etc/systemd/system/thrash-guard.service`로 `ExecStart` 줄의 `--dry-run`을 `--no-dry-run`으로 바꾸고 다시 시작한다. 설정 파일로는 `dry-run`을 끌 수 없다.
-
-```bash
+# systemd가 서비스 파일을 다시 읽게 한다
 sudo systemctl daemon-reload
-sudo systemctl restart thrash-guard
+
+# 부팅 시 자동 시작을 등록하고 지금 바로 시작한다
+sudo systemctl enable --now thrash-guard
+
+# 데몬의 로그를 이어서 본다 (Ctrl+C는 보기만 끝내고 데몬은 계속 돈다)
+journalctl -u thrash-guard -f
 ```
 
-### 변경 반영과 중지
+서비스는 판단만 기록하고 종료하지 않는 `dry-run`으로 시작한다. 로그를 확인한 뒤 `/etc/systemd/system/thrash-guard.service`의 `--dry-run`을 `--no-dry-run`으로 바꾸고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행하면 실제 종료가 켜진다.
 
-| 바꾼 것 | 반영 방법 |
-|---|---|
-| 소스 코드 | `make` → 3의 첫 번째 명령 → `sudo systemctl restart thrash-guard` |
-| `/etc/thrash-guard/thrash-guard.conf` | `sudo systemctl restart thrash-guard` |
-| 서비스 파일 | `sudo systemctl daemon-reload` → `sudo systemctl restart thrash-guard` |
-
-3의 두 번째·세 번째 명령을 다시 실행하면 직접 고친 설정 파일과 서비스 파일을 덮어쓴다. 중지하고 자동 시작을 해제하려면 `sudo systemctl disable --now thrash-guard`를 실행한다.
+기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
 
 ## 실험 도구
 
