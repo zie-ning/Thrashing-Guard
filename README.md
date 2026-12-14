@@ -33,9 +33,9 @@
 
 1 GiB VM(swap 없음, 디스크 처리량 약 10.9 MB/s 제한)에서 확인했다. 자세한 내용은 [docs/reports/M4-validation.md](docs/reports/M4-validation.md)에 있다.
 
-- **메모리 누수(초당 4 MiB씩 증가):** 데몬을 켜면 시스템이 멈춘 뒤 18.2~23.2초에 풀렸다. 종료하지 않는 dry-run에서는 3회 모두 5분 안에 풀리지 않았다.
-- **메모리 급증(650 MiB 한 번에):** 데몬이 7.3~12.7초에 풀었다. 커널 OOM Killer도 7~11초에 개입해 차이는 작았고, 커널이 먼저 종료하는 경우도 있었다.
-- **정상 버스트(400 MiB를 5초 쓰고 10초 쉼, 20회):** 데몬도 커널도 종료하지 않았다. 가용 메모리가 66~83 MiB 남아 종료 조건이 충족되지 않았다.
+- **메모리 누수(초당 4 MiB씩 증가):** 데몬을 켜면 시스템이 멈춘 뒤 18.2\~23.2초에 풀렸다. 종료하지 않는 dry-run에서는 3회 모두 5분 안에 풀리지 않았다.
+- **메모리 급증(650 MiB 한 번에):** 데몬이 7.3\~12.7초에 풀었다. 커널 OOM Killer도 7\~11초에 개입해 차이는 작았고, 커널이 먼저 종료하는 경우도 있었다.
+- **정상 버스트(400 MiB를 5초 쓰고 10초 쉼, 20회):** 데몬도 커널도 종료하지 않았다. 가용 메모리가 66\~83 MiB 남아 종료 조건이 충족되지 않았다.
 
 
 ## 구성 요소
@@ -53,17 +53,43 @@
 
 ## 설치와 설정
 
-리눅스(cgroup v2, PSI 활성, 커널 5.14 이상)와 gcc가 필요하다.
+리눅스(cgroup v2, PSI 활성, 커널 5.14 이상, systemd)가 필요하다. 저장소 최상위 폴더에서 순서대로 실행한다.
 
 ```bash
-make                # glibc 정적 링크 → build/glibc/thrash-guard
-make LIBC=musl      # musl 정적 링크 (musl-tools 필요)
-make test           # 단위 테스트 (ASan/UBSan)
-make lint           # cppcheck
+# 컴파일러(gcc)와 make를 설치한다 (Ubuntu)
+sudo apt install build-essential
+
+# 종료 후보의 부모 cgroup에 memory 컨트롤러가 켜져 있는지 확인한다 (memory가 출력돼야 한다)
+grep -w memory /sys/fs/cgroup/system.slice/cgroup.subtree_control
+# 아무것도 출력되지 않으면 여기서 멈춘다. /etc/systemd/system.conf의 [Manager]에
+# DefaultMemoryAccounting=yes를 적고 재부팅한 뒤(설정은 파일에 남아 유지된다), 위 명령에서
+# memory가 출력되는 것을 확인하고 이어서 진행한다. 없으면 실제 종료 모드는 시작을 거부한다
+
+# 소스를 컴파일해 정적 링크 실행 파일 build/glibc/thrash-guard를 만든다
+make
+
+# 실행 파일을 시스템 관리 프로그램 위치에 복사한다 (0755: root만 수정, 누구나 실행)
+sudo install -m 0755 build/glibc/thrash-guard /usr/local/sbin/thrash-guard
+
+# 설정 파일이 없을 때만 복사한다. 직접 고친 설정은 덮어쓰지 않는다 (-D: 없는 폴더를 만든다, 0644: root만 수정)
+[ -f /etc/thrash-guard/thrash-guard.conf ] || sudo install -D -m 0644 packaging/thrash-guard.conf /etc/thrash-guard/thrash-guard.conf
+
+# 서비스 파일을 systemd가 읽는 위치에 복사한다
+sudo install -m 0644 packaging/thrash-guard.service /etc/systemd/system/thrash-guard.service
+
+# (선택) 종료 없이 판단만 먼저 보려면, 시작하기 전에 아래 줄의 맨 앞 #을 지우고 실행한다
+# sudo sed -i '/^ExecStart=/s/--no-dry-run/--dry-run/' /etc/systemd/system/thrash-guard.service
+
+# systemd가 서비스 파일을 다시 읽게 한다
+sudo systemctl daemon-reload
+
+# 부팅 시 자동 시작을 등록하고 지금 바로 시작한다
+sudo systemctl enable --now thrash-guard
+
+# 데몬의 로그를 이어서 본다 (Ctrl+C는 보기만 끝내고 데몬은 계속 돈다)
+sudo journalctl -u thrash-guard -f
 ```
 
-서비스 파일은 `dry-run`(실제로 종료하지 않고 판단만 기록)으로 시작한다. 실제 종료는 `--no-dry-run` 옵션으로 켠다. 종료 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
+서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 이미 켠 뒤에 판단만 보려면 위의 `sed` 명령을 실행하고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다. 실제 종료로 돌아갈 때는 `--dry-run`을 `--no-dry-run`으로 되돌리고 같은 명령을 실행한다.
 
-## 실험 도구
-
-스래싱 실험용 VM, 부하 생성기, 수집기와 분석 스크립트(`lab/`, `workload/`, `src/sampler/`)와 측정 원본(`results/`)은 저장소에 올리지 않고 로컬에만 둔다. 보고서가 직접 싣는 요약표와 그래프만 `results/`에서 추적한다. 실험 환경과 결과는 [docs/lab/environment.md](docs/lab/environment.md)와 [docs/reports/](docs/reports/)에 정리돼 있다.
+기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.

@@ -6,18 +6,21 @@
 #   install -m 0644 packaging/thrash-guard.service /etc/systemd/system/thrash-guard.service
 #   systemctl daemon-reload && systemctl enable --now thrash-guard
 #
-# 처음에는 dry-run(판단만 기록)으로 시작한다. 로그(`journalctl -u thrash-guard`)로 후보와 판단을
-# 확인한 뒤 ExecStart의 --dry-run을 --no-dry-run으로 바꿔 실제 종료를 켠다.
+# 서비스는 실제 종료(--no-dry-run)로 시작한다. 종료 없이 판단만 확인하려면 ExecStart의
+# --no-dry-run을 --dry-run으로 바꾸고 로그(`journalctl -u thrash-guard`)로 후보와 판단을 본다.
 # 아래 값은 모두 임시이며 VM 실험으로 확인한다(docs/design/overview.md 4절).
 
+# 이 서비스가 무엇이고 언제 시작하나
 [Unit]
 Description=thrash-guard: terminate a culprit cgroup under memory thrashing
 Documentation=https://github.com/zie-ning/thrash-guard
+# 파일 시스템 준비 후 시작
 After=local-fs.target
 
+# 실행 방법
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --dry-run
+ExecStart=/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --no-dry-run
 
 # 비정상 종료하면 다시 켠다. 데몬이 죽은 채로 남으면 안전장치가 조용히 사라진다.
 # SIGTERM·SIGINT로 정상 종료한 경우(종료 코드 0)는 다시 켜지 않는다.
@@ -27,6 +30,7 @@ TimeoutStopSec=10s
 
 # 자기 보호. 커널 OOM killer가 이 데몬을 고르지 않게 하고(데몬도 시작할 때 스스로 쓴다),
 # mlockall이 한도에 막히지 않게 하며, CPU 경쟁이 심해도 먼저 CPU를 받게 한다.
+# OOM Killer 대상에서 제외
 OOMScoreAdjust=-1000
 LimitMEMLOCK=infinity
 CPUWeight=1000
