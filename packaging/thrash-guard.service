@@ -10,11 +10,14 @@
 # 확인한 뒤 ExecStart의 --dry-run을 --no-dry-run으로 바꿔 실제 종료를 켠다.
 # 아래 값은 모두 임시이며 VM 실험으로 확인한다(docs/design/overview.md 4절).
 
+# 이 서비스가 무엇이고 언제 시작하나
 [Unit]
 Description=thrash-guard: terminate a culprit cgroup under memory thrashing
 Documentation=https://github.com/zie-ning/thrash-guard
+# 파일 시스템 준비 후 시작
 After=local-fs.target
 
+# 실행 방법
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --dry-run
@@ -27,6 +30,7 @@ TimeoutStopSec=10s
 
 # 자기 보호. 커널 OOM killer가 이 데몬을 고르지 않게 하고(데몬도 시작할 때 스스로 쓴다),
 # mlockall이 한도에 막히지 않게 하며, CPU 경쟁이 심해도 먼저 CPU를 받게 한다.
+# OOM Killer 대상에서 제외
 OOMScoreAdjust=-1000
 LimitMEMLOCK=infinity
 CPUWeight=1000
