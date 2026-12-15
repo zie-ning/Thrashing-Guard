@@ -39,7 +39,7 @@ enum tg_kill_scope {
 };
 
 struct tg_config {
-    /* 감시·종료 대상 구역. 이 cgroup의 memory.pressure를 감시하고 그 하위만 종료한다 */
+    /* 종료 대상 구역. 그 하위만 종료한다. 압박 감시는 이 cgroup이 아니라 시스템 전체의 /proc/pressure/memory로 한다 */
     char target_parent[TG_CFG_PATH_CAP];
 
     /*
