@@ -179,6 +179,22 @@ static void test_counter_works(void)
     TG_CHECK(atomic_load(&alloc_calls) == 1); /* 가로채기가 동작해야 0회라는 결과에 뜻이 있다 */
 }
 
+/* 관찰이 시작될 때 깨운 스캔이 끝나기를 기다린다. 시험의 틱은 실제 시간보다 빨리 흐르기 때문이다. */
+static bool wait_checked(void)
+{
+    struct timespec ts = {0, 5 * 1000000L};
+
+    for (int i = 0; i < 1000; i++) {
+        bool ok = tg_scanner_checked(&sc, tg_scanner_acquire(&sc));
+
+        tg_scanner_release(&sc);
+        if (ok)
+            return true;
+        nanosleep(&ts, NULL);
+    }
+    return false;
+}
+
 static void test_no_alloc_after_init(void)
 {
     struct tg_log_opts o;
@@ -207,7 +223,7 @@ static void test_no_alloc_after_init(void)
     o.nslots = 64;
     o.sink = count_sink;
     TG_CHECK(tg_log_open(&lg, &o) == 0);
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 50) == 0); /* 50 ms마다 재스캔 */
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
     TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, io_path, mem_path) == 0);
     now = tg_now_ns();
     sleep_ms(100); /* 스레드가 자리를 잡게 한다 */
@@ -217,6 +233,7 @@ static void test_no_alloc_after_init(void)
     atomic_store(&armed, true);
 
     tg_engine_trigger(&eng, now);
+    TG_CHECK(wait_checked());
     for (int i = 0; i < 6; i++) { /* 압력 지속 -> 종료 결정 -> cgroup.kill 쓰기 */
         full += FULL60_US;
         set_full(full);
@@ -225,12 +242,14 @@ static void test_no_alloc_after_init(void)
         now += TICK_NS;
     }
     tg_engine_log_summary(&eng);
+    tg_scanner_watch(&sc, true); /* 종료하면 관찰이 끝나므로 다시 켜서 재스캔을 돌린다 */
     sleep_ms(400); /* 스캔 스레드 재스캔(보호 판정 포함)과 기록 스레드 출력이 돌 시간 */
 
     atomic_store(&armed, false);
     /* ---- 세기 끝 ---- */
 
     TG_CHECK_EQ_U64(eng.st.kills, 1); /* 종료 경로까지 실제로 지났는지 */
+    TG_CHECK(atomic_load(&sc.scans) >= 2); /* 재스캔이 실제로 돌았는지 */
     TG_CHECK(sink_bytes > 0);         /* 기록 스레드가 출력까지 했는지 */
     TG_CHECK_EQ_U64(atomic_load(&alloc_calls), 0);
 

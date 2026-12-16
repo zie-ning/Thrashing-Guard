@@ -6,6 +6,7 @@
 #include "targets.h"
 
 #include "match.h"
+#include "protect.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -64,6 +65,7 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep)
     t->n = 0;
     t->skipped = 0;
     t->scanned_ns = 0;
+    t->watch_gen = 0;
 }
 
 /* dfd 아래 "name/file"을 연다. */
@@ -149,7 +151,7 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
     e->pressure_fd = pfd;
     e->current_fd = sfd;
     e->first_seen_ns = initial ? 0 : now_ns;
-    e->protect = 0;
+    e->protect = TG_PROTECT_UNKNOWN; /* tg_targets_mark가 확인하기 전에는 보호로 다룬다 */
 }
 
 /* 디렉터리를 한 번 훑는다. */

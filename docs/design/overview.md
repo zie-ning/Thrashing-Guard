@@ -106,7 +106,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 
 **환경 점검**(`envcheck`): 종료 때에야 드러날 환경 문제를 시작할 때 확인한다. 확인 항목은 ① `target_parent`가 cgroup v2 파일 시스템인지, ② `target_parent`의 `cgroup.subtree_control`에 `memory`가 있는지(없으면 자식에 `memory.current`가 없다), ③ 첫 후보의 `cgroup.kill`이 있고 쓸 수 있는지(커널 5.14 이상)이다. 문제가 있으면 dry-run은 경고만 남기고 시작한다(판단 로그를 보는 용도는 쓸 수 있다). **실제 종료 모드는 시작을 거부한다**(종료 코드 4). 후보가 하나도 없으면 ③은 확인하지 못하고 "후보 없음" 경고만 남는다. 후보가 나중에 생겼을 때 `cgroup.kill`이 없는 경우는 종료 시점에 `-ENOTSUP`으로 드러난다.
 
-**스캔 스레드**는 평소에 잠들어 있다가 cgroup이 생기거나 사라질 때 후보 목록을 갱신하고, 관찰 중에만 보호 설정을 확인한다. 관찰을 시작할 때 메인이 깨운다. 시작할 때 cgroup 생성·삭제 감시(inotify)를 등록하지 못하면 시작을 거부한다(종료 코드 4). (설계 확정, 구현 전. [design/protection.md](protection.md) 3.3절).
+**스캔 스레드**는 평소에 잠들어 있다가 cgroup이 생기거나 사라질 때 후보 목록을 갱신하고, 관찰 중에만 보호 설정을 확인한다. 관찰을 시작할 때 메인이 깨운다. 시작할 때 cgroup 생성·삭제 감시(inotify)를 등록하지 못하면 시작을 거부한다(종료 코드 4). 자세한 내용은 [design/protection.md](protection.md) 3.3절에 있다.
 
 **틱 한 번의 처리**(`engine`): 후보 표를 잡고 → 샘플 수집(시스템 PSI `full` 누적, `MemAvailable`, 후보별 `memory.current`를 `pread`로 읽음) → 판단 함수 → 결정 처리 → 표를 놓는다.
 시스템 값을 읽지 못하면 그 틱은 판단하지 않고 계속 관찰한다(지속되면 한 번 경고). 후보 하나의 `memory.current`를 읽지 못하면 그 후보만 뺀다.
@@ -130,7 +130,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 
 - **dry-run이 기본**이다. 판단만 기록하고 종료하지 않으며, 가상 종료로 쿨다운과 상한을 소모해 실제 모드와 같은 동작을 보여 준다. 끄는 것은 CLI `--no-dry-run`만 가능하다. 배포하는 서비스 파일은 이 옵션을 넣어 실제 종료로 시작한다.
 - 시작 직후 **유예**, 종료 후 **쿨다운**, **시간당 종료 상한**.
-- **보호된 cgroup과 낡은 표**: `oom_score_adj=-1000`인 프로세스가 든 cgroup(하위 포함)은 통째로 종료하지 않고, 확인하지 못해도 보호로 본다. `kill_scope=process`면 그런 cgroup에서도 원인 프로세스 하나만은 종료할 수 있고, 안 되면 건너뛰고 다음 후보로 간다([design/process-kill.md](process-kill.md) 10절). `kill_scope=cgroup`이면 후보에서 뺀다. 후보 표의 보호 상태가 10초보다 오래됐으면 종료하지 않는다([design/protection.md](protection.md)).
+- **보호된 cgroup과 낡은 표**: `oom_score_adj=-1000`인 프로세스가 든 cgroup(하위 포함)은 통째로 종료하지 않고, 확인하지 못해도 보호로 본다. `kill_scope=process`면 그런 cgroup에서도 원인 프로세스 하나만은 종료할 수 있고, 안 되면 건너뛰고 다음 후보로 간다([design/process-kill.md](process-kill.md) 10절). `kill_scope=cgroup`이면 후보에서 뺀다. 이번 관찰의 스캔이 아직 끝나지 않았거나 후보 표의 보호 상태가 10초보다 오래됐으면 종료하지 않는다([design/protection.md](protection.md)).
 - 설정 파일에 모르는 키가 있으면 시작을 거부한다(오타로 안전장치가 꺼지는 것을 막기 위해). 우선순위는 기본값, 설정 파일, CLI 순이다.
 - 같은 사유의 건너뜀은 관찰 한 번에 한 번만 알려 로그가 넘치지 않게 한다.
 
@@ -151,7 +151,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 | `src/common/procfs`, `selfprot`, `fmt` | `/proc`·cgroup 파서, 자기 보호, 할당 없는 문자열 조립 | 완료 |
 | `src/daemon/config` | `key=value` 설정, 검증 | 완료 |
 | `src/daemon/policy` | 유예, 쿨다운, 시간당 상한 | 완료 |
-| `src/daemon/targets`, `scanner` | 후보 cgroup 표, 스캔 스레드 | 완료 (스캔 시점 변경은 구현 전, [protection.md](protection.md) 3.3절) |
+| `src/daemon/targets`, `scanner` | 후보 cgroup 표, 스캔 스레드 | 완료 |
 | `src/daemon/log` | 링버퍼 로그, 기록 스레드 | 완료 |
 | `src/daemon/killer` | 종료 실행(`cgroup.kill` 쓰기) | 완료 |
 | `src/daemon/judge` | 판단(순수 함수): 시스템 PSI 평균, `MemAvailable` 보호선, 사용량·증가량 선택 | 완료 |
@@ -177,7 +177,7 @@ MVP는 `cgroup_kill` 한 가지다. 선택한 cgroup의 `cgroup.kill`에 `1`을 
 | 유예, 쿨다운, 시간당 상한 | 30초, 60초, 3회 | 안전 여유값 |
 | 로그 링버퍼 | 16 KiB (64줄) | |
 | 기본 `target_parent`, `target_match` | `system.slice`, 컨테이너 런타임 이름 패턴 | 임시, VM에서 확인 |
-| 후보 목록 스캔 | 평소 cgroup 생성·삭제 때만(최소 간격 1초), 관찰 중 1초마다 | 임시, 구현 전(현재 코드는 항상 1초마다) |
+| 후보 목록 스캔 | 평소 cgroup 생성·삭제 때만(최소 간격 1초), 관찰 중 1초마다 | 임시 |
 | 보호 확인의 하위 cgroup 깊이, 표가 낡았다고 보는 시간 | 8단계, 10초 | 스캔 스레드 스택(64 KiB)과 버퍼에서 계산, 근거 약함 |
 | 루프 지연 경고 | 틱 간격의 2배 이상 | 임시 |
 | **목표**: 유휴 메모리, 유휴 CPU | `VmRSS` 2 MiB 이하, 측정 오차 수준 | 길벗의 메모리 예산 여유가 3 MiB였음 |

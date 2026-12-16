@@ -485,6 +485,7 @@ void tg_engine_trigger(struct tg_engine *e, uint64_t now_ns)
     e->error_warned = false;
     e->skipped_warned = false;
     e->deadline_ns = now_ns; /* 첫 샘플을 바로 찍어 PSI 기준점을 잡는다 */
+    tg_scanner_watch(e->scanner, true); /* 후보 목록과 보호 설정을 바로 확인하게 한다 */
     log_event(e, TG_LOG_INFO, "trigger watch start");
 }
 
@@ -557,6 +558,9 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
             warn_sample_error(e, rc);
         }
     } else {
+        /* 이번 관찰에서 시작한 스캔이 끝나기 전에는 종료 대상을 정하지 않는다. 샘플은 그동안에도 쌓는다 */
+        if (!tg_scanner_checked(e->scanner, t))
+            e->sbuf.s.targets_stale = true;
         d = tg_judge_tick(&e->judge, &e->sbuf.s, &e->policy);
         switch (d.kind) {
         case TG_J_WATCHING:
@@ -593,6 +597,8 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
         if (next <= now_ns)
             next = now_ns + e->interval_ns;
         e->deadline_ns = next;
+    } else {
+        tg_scanner_watch(e->scanner, false);
     }
 }
 
@@ -616,5 +622,14 @@ void tg_engine_log_summary(struct tg_engine *e)
     tg_buf_kv_u64(&b, "late_ticks", e->st.late_ticks);
     tg_buf_kv_u64(&b, "max_delay_ms", e->st.max_delay_ns / 1000000ull);
     tg_buf_kv_u64(&b, "max_pick_us", e->st.max_pick_ns / 1000ull);
+    tg_log_end(e->log, &b);
+
+    /* 한 줄의 길이 상한(TG_LOG_TEXT_CAP)에 걸리지 않도록 스캔 통계는 따로 적는다 */
+    if (!log_start(e, TG_LOG_INFO, &b))
+        return;
+    tg_buf_str(&b, "scan stats");
+    tg_buf_kv_u64(&b, "scans", atomic_load(&e->scanner->scans));
+    tg_buf_kv_u64(&b, "scan_errors", atomic_load(&e->scanner->scan_errors));
+    tg_buf_kv_u64(&b, "max_scan_us", atomic_load(&e->scanner->max_scan_us));
     tg_log_end(e->log, &b);
 }

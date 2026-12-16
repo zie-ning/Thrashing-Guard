@@ -9,9 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "protect.h"
 #include "scanner.h"
 #include "targets.h"
 #include "tg_test.h"
@@ -328,6 +330,24 @@ static void test_long_name(void)
     rm_cg(name);
 }
 
+/*
+ * 실제 cgroup은 mkdir이 끝날 때 파일까지 함께 생기지만, 이 시험의 가짜 cgroup은 폴더를 만든 뒤 파일을
+ * 채운다. 그 사이에 스캔이 지나갔을 수 있으므로 폴더를 하나 만들었다 지워 알림을 한 번 더 보낸다.
+ */
+static void poke_name(const char *name)
+{
+    char p[256];
+
+    snprintf(p, sizeof(p), "%s/%s", root, name);
+    mkdir(p, 0755);
+    rmdir(p);
+}
+
+static void poke(void)
+{
+    poke_name("poke");
+}
+
 static bool wait_for(struct tg_scanner *s, const char *name, bool present)
 {
     for (int i = 0; i < 150; i++) {
@@ -362,6 +382,7 @@ static void test_scanner(void)
 
     /* 새 항목이 나타나면 공개 표에 반영된다 */
     mk_cg("e", true, true);
+    poke();
     TG_CHECK(wait_for(&s, "e", true));
     t = tg_scanner_acquire(&s);
     TG_CHECK(tg_targets_find(t, "e") != NULL && tg_targets_find(t, "e")->first_seen_ns > 0);
@@ -390,6 +411,7 @@ static void test_scanner_holds_table(void)
     t = tg_scanner_acquire(&s);
     TG_CHECK_EQ_U64(t->n, 1);
     mk_cg("g", true, true);
+    poke();
     scans_before = atomic_load(&s.scans);
     for (int i = 0; i < 15; i++) {
         usleep(20000);
@@ -403,6 +425,152 @@ static void test_scanner_holds_table(void)
     tg_scanner_stop(&s);
     rm_cg("a");
     rm_cg("g");
+}
+
+/* 표가 조건을 채울 때까지 기다린다 */
+static bool wait_protect(struct tg_scanner *s, const char *name, int state, uint64_t after_ns)
+{
+    for (int i = 0; i < 150; i++) {
+        const struct tg_targets *t = tg_scanner_acquire(s);
+        const struct tg_target *e = tg_targets_find(t, name);
+        bool ok = e != NULL && e->protect == state && t->scanned_ns > after_ns;
+
+        tg_scanner_release(s);
+        if (ok)
+            return true;
+        usleep(20000);
+    }
+    return false;
+}
+
+static void touch_procs(const char *name, bool create)
+{
+    char p[256];
+
+    snprintf(p, sizeof(p), "%s/%s/cgroup.procs", root, name);
+    if (create)
+        touch(p);
+    else
+        unlink(p);
+}
+
+static void test_scanner_sleeps_until_needed(void)
+{
+    struct tg_scanner s;
+    const struct tg_targets *t;
+    uint64_t first_ns;
+    unsigned n;
+
+    mk_cg("a", true, true);
+    touch_procs("a", true);
+    TG_CHECK(tg_scanner_start(&s, root, "a,e,nudge", 20) == 0);
+    t = tg_scanner_acquire(&s);
+    first_ns = t->scanned_ns;
+    TG_CHECK(tg_targets_find(t, "a")->protect == TG_PROTECT_NO);
+    tg_scanner_release(&s);
+
+    /* 평소에는 주기가 여러 번 지나도, 이름이 맞지 않는 폴더가 생겨도 스캔하지 않는다 */
+    poke();
+    usleep(200000);
+    TG_CHECK_EQ_U64(atomic_load(&s.scans), 0);
+
+    /* cgroup이 생기면 목록만 갱신한다. 보호 상태는 확인하지 않은 채이고 확인 시각도 그대로다 */
+    mk_cg("e", true, true);
+    touch_procs("e", true);
+    poke_name("nudge");
+    TG_CHECK(wait_for(&s, "e", true));
+    t = tg_scanner_acquire(&s);
+    TG_CHECK(tg_targets_find(t, "e") != NULL && tg_targets_find(t, "e")->protect == TG_PROTECT_UNKNOWN);
+    TG_CHECK_EQ_U64(t->scanned_ns, first_ns);
+    tg_scanner_release(&s);
+
+    /* 관찰이 시작되면 보호 설정을 확인하고, 관찰 중에는 주기적으로 되풀이한다 */
+    tg_scanner_watch(&s, true);
+    TG_CHECK(wait_protect(&s, "e", TG_PROTECT_NO, first_ns));
+    n = atomic_load(&s.scans);
+    usleep(300000);
+    TG_CHECK(atomic_load(&s.scans) >= n + 2);
+
+    /* 관찰이 끝나면 다시 멈춘다 */
+    tg_scanner_watch(&s, false);
+    usleep(100000);
+    n = atomic_load(&s.scans);
+    usleep(200000);
+    TG_CHECK_EQ_U64(atomic_load(&s.scans), n);
+    TG_CHECK_EQ_U64(atomic_load(&s.scan_errors), 0);
+
+    tg_scanner_stop(&s);
+    touch_procs("a", false);
+    touch_procs("e", false);
+    rm_cg("a");
+    rm_cg("e");
+}
+
+static void test_scanner_watch_is_immediate(void)
+{
+    struct tg_scanner s;
+
+    mk_cg("a", true, true);
+    touch_procs("a", true);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 60000) == 0);
+    /* 간격이 1분이어도 관찰 시작은 기다리지 않는다 */
+    tg_scanner_watch(&s, true);
+    for (int i = 0; i < 150 && atomic_load(&s.scans) == 0; i++)
+        usleep(20000);
+    TG_CHECK_EQ_U64(atomic_load(&s.scans), 1);
+
+    /* 짧은 관찰이 끝난 뒤 곧바로 다시 시작해도 마찬가지다 */
+    tg_scanner_watch(&s, false);
+    tg_scanner_watch(&s, true);
+    for (int i = 0; i < 150 && atomic_load(&s.scans) == 1; i++)
+        usleep(20000);
+    TG_CHECK_EQ_U64(atomic_load(&s.scans), 2);
+
+    tg_scanner_stop(&s);
+    touch_procs("a", false);
+    rm_cg("a");
+}
+
+static void test_scanner_parent_recreated(void)
+{
+    struct tg_scanner s;
+
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 20) == 0);
+    TG_CHECK(rmdir(root) == 0);
+    for (int i = 0; i < 150 && atomic_load(&s.scan_errors) == 0; i++)
+        usleep(20000);
+    TG_CHECK(atomic_load(&s.scan_errors) > 0); /* 실패한 채 잠들지 않고 다시 시도한다 */
+
+    /* 다시 만들어진 폴더를 새로 감시한다 */
+    TG_CHECK(mkdir(root, 0755) == 0);
+    for (int i = 0; i < 150 && atomic_load(&s.scans) == 0; i++)
+        usleep(20000);
+    TG_CHECK(atomic_load(&s.scans) > 0);
+    mk_cg("a", true, true);
+    poke();
+    TG_CHECK(wait_for(&s, "a", true));
+
+    tg_scanner_stop(&s);
+    rm_cg("a");
+}
+
+static void test_scanner_inotify_failure(void)
+{
+    struct tg_scanner s;
+    struct rlimit old;
+    struct rlimit low;
+    int next = dup(0);
+
+    TG_CHECK(next >= 0);
+    close(next);
+    TG_CHECK(getrlimit(RLIMIT_NOFILE, &old) == 0);
+    low = old;
+    low.rlim_cur = (rlim_t)next + 1; /* /proc은 열리고 inotify는 열리지 않는다 */
+    TG_CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 20) == -EMFILE);
+    TG_CHECK(setrlimit(RLIMIT_NOFILE, &old) == 0);
+    tg_scanner_stop(&s);
+    TG_CHECK(!fd_open(next)); /* 열었던 것은 닫는다 */
 }
 
 int main(void)
@@ -422,6 +590,10 @@ int main(void)
     TG_RUN(test_long_name);
     TG_RUN(test_scanner);
     TG_RUN(test_scanner_holds_table);
+    TG_RUN(test_scanner_sleeps_until_needed);
+    TG_RUN(test_scanner_watch_is_immediate);
+    TG_RUN(test_scanner_parent_recreated);
+    TG_RUN(test_scanner_inotify_failure);
 
     rmdir(root);
     return tg_test_finish();
