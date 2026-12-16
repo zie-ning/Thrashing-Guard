@@ -163,7 +163,7 @@ struct tg_sample {
     uint64_t io_full_total_us;   /* /proc/pressure/io full total */
     uint64_t mem_available_bytes;
     uint64_t mem_total_bytes;
-    bool targets_stale; /* 후보 표를 마지막으로 계산한 지 너무 오래됐다 */
+    bool targets_stale; /* 후보 표가 너무 오래됐거나 이번 관찰에서 아직 확인하지 않았다 */
     const struct tg_cand_sample *cand;
     uint32_t ncand;
 };

@@ -207,6 +207,29 @@ static void env_down(void)
     env_up = false;
 }
 
+/* 관찰이 시작될 때 깨운 스캔이 끝나기를 기다린다. 시험의 틱은 실제 시간보다 빨리 흐르기 때문이다. */
+static bool wait_checked(void)
+{
+    struct timespec ts = {0, 5 * 1000000L};
+
+    for (int i = 0; i < 1000; i++) {
+        bool ok = tg_scanner_checked(&sc, tg_scanner_acquire(&sc));
+
+        tg_scanner_release(&sc);
+        if (ok)
+            return true;
+        nanosleep(&ts, NULL);
+    }
+    return false;
+}
+
+/* 관찰을 시작하고 그 관찰의 스캔이 끝날 때까지 기다린다 */
+static void trigger(void)
+{
+    tg_engine_trigger(&eng, now_ns);
+    TG_CHECK(wait_checked());
+}
+
 /* 압력을 주며 틱을 n번 돌린다. pressure_us는 한 틱에 늘어나는 full 누적(us). */
 static void ticks(int n, uint64_t pressure_us)
 {
@@ -238,7 +261,7 @@ static void test_io_path_decides(void)
 {
     use_io = true;
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     io_ticks(6, 2500, 200000);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
     env_down();
@@ -253,7 +276,7 @@ static void test_io_path_absent(void)
 {
     use_io = false;
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     io_ticks(8, 2500, 200000);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 0);
     TG_CHECK(!tg_engine_watching(&eng));
@@ -265,7 +288,7 @@ static void test_io_path_absent(void)
     io_cfg_pct = 0;
     env_up_with(true);
     TG_CHECK(eng.reader.io_fd < 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     io_ticks(8, 2500, 200000);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 0);
     env_down();
@@ -284,7 +307,7 @@ static void test_io_file_missing_disables_io_path(void)
     env_up_with(true);
     TG_CHECK(eng.reader.io_fd < 0);
     TG_CHECK_EQ_U64(eng.judge.io_pct, 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     io_ticks(8, 2500, 200000);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 0); /* io 경로 없이 memory 1%라 진정 */
     env_down();
@@ -299,7 +322,7 @@ static void test_io_high_with_plenty_of_memory(void)
     use_io = true;
     env_up_with(true);
     set_avail_kib(500 * 1024);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     io_ticks(8, 2500, 200000);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 0);
     env_down();
@@ -370,7 +393,7 @@ static void test_trigger_schedule(void)
     tg_engine_tick(&eng, now_ns); /* 관찰 중이 아니면 무시 */
     TG_CHECK_EQ_U64(eng.st.ticks, 0);
 
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     TG_CHECK(tg_engine_watching(&eng));
     TG_CHECK_EQ_U64(tg_engine_deadline(&eng), now_ns); /* 첫 틱은 바로 */
     tg_engine_trigger(&eng, now_ns + 1); /* 관찰 중 트리거는 무시 */
@@ -384,7 +407,7 @@ static void test_trigger_schedule(void)
 static void test_calm(void)
 {
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, 0); /* 기준점 1 + 윈도 4칸. 압력 0이라 진정 */
     TG_CHECK(!tg_engine_watching(&eng));
     TG_CHECK_EQ_U64(eng.st.calms, 1);
@@ -399,7 +422,7 @@ static void test_dry_run_kill(void)
     char buf[8];
 
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK(!tg_engine_watching(&eng));
     TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
@@ -408,7 +431,7 @@ static void test_dry_run_kill(void)
     TG_CHECK(strcmp(buf, "") == 0); /* dry-run은 쓰지 않는다 */
 
     /* 가상 종료도 쿨다운을 소모한다: 다음 관찰은 쿨다운으로 건너뛴다 */
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
     TG_CHECK_EQ_U64(eng.st.skips, 1);
@@ -428,7 +451,7 @@ static void test_real_kill(void)
     char b[8];
 
     env_up_with(false);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 0);
@@ -449,14 +472,14 @@ static void test_kill_failure_keeps_policy(void)
     cg_path(p, sizeof(p), "A", "cgroup.kill");
     TG_CHECK(unlink(p) == 0); /* 이 커널에는 cgroup.kill이 없는 상황 */
 
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kill_errors, 1);
     TG_CHECK_EQ_U64(eng.st.kills, 0);
 
     /* 실패는 쿨다운을 소모하지 않으므로 파일이 생기면 다음 관찰에서 바로 종료한다 */
     write_file(p, "");
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     read_kill("A", a, sizeof(a));
@@ -469,7 +492,7 @@ static void test_mem_available_guard(void)
 {
     env_up_with(false);
     set_avail_kib(600 * 1024); /* 여유가 충분하다 */
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 0);
     TG_CHECK_EQ_U64(eng.st.skips, 1);
@@ -481,7 +504,7 @@ static void test_mem_available_guard(void)
 static void test_growth_is_chosen(void)
 {
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     /* A는 400 MiB로 가만히 있고 B는 윈도 안에서 50 MiB에서 200 MiB로 늘어난다 */
     for (int i = 0; i < 5; i++) {
         set_current("B", MIB(50) + MIB(40) * (uint64_t)i);
@@ -504,7 +527,7 @@ static void test_targets_full_is_reported(void)
         mk_cg(name, MIB(1));
     }
     TG_CHECK(tg_scanner_start(&sc, parent, NULL, 60000) == 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(2, 0);
     ticks(1, 0); /* 같은 관찰에서는 한 번만 알린다 */
     env_down();
@@ -529,7 +552,7 @@ static void test_unknown_protection_excludes_candidate(void)
     set_current("B", MIB(300));
     restart_scanner();
 
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     {
@@ -551,7 +574,7 @@ static void test_stale_targets_block_kill(void)
     env_up_with(false);
     /* 후보 표를 마지막으로 계산한 지 30초가 지났다(스캔 스레드가 막힌 상황). 보호 상태를 믿을 수 없다 */
     now_ns += 30ull * 1000000000ull;
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 0);
     TG_CHECK_EQ_U64(eng.st.skips, 1);
@@ -559,10 +582,35 @@ static void test_stale_targets_block_kill(void)
     TG_CHECK(strstr(logbuf, "judge skip reason=targets_stale") != NULL);
 }
 
+static void test_kill_waits_for_this_watch_scan(void)
+{
+    char moved[256];
+
+    env_up_with(false);
+    /* 표는 방금 계산해 10초 기준으로는 새것이지만, 이번 관찰의 스캔은 끝나지 못한다(폴더를 옮겨 실패시킨다) */
+    snprintf(moved, sizeof(moved), "%s/cg-moved", root);
+    TG_CHECK(rename(parent, moved) == 0);
+    tg_engine_trigger(&eng, now_ns);
+    ticks(6, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    TG_CHECK_EQ_U64(eng.st.skips, 1);
+    TG_CHECK(tg_engine_watching(&eng)); /* 포기하지 않고 계속 지켜본다 */
+
+    /* 스캔이 끝나면 샘플을 다시 모으지 않고 바로 종료한다 */
+    TG_CHECK(rename(moved, parent) == 0);
+    tg_scanner_watch(&sc, true); /* 시험의 스캔 간격이 길어 재시도를 앞당긴다 */
+    TG_CHECK(wait_checked());
+    ticks(1, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    env_down();
+    TG_CHECK(strstr(logbuf, "judge skip reason=targets_stale") != NULL);
+    TG_CHECK(strstr(logbuf, "judge kill cand=A") != NULL);
+}
+
 static void test_late_tick(void)
 {
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(1, 0);
     /*
      * 예정보다 3틱 늦게 도착한다. 공백 동안 압력이 있었다(윈도 평균이 관찰 유지 구간인 7%: X/2=5% 이상, X=10% 미만).
@@ -584,7 +632,7 @@ static void test_late_tick(void)
 static void test_sample_error(void)
 {
     env_up_with(true);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     write_file(psi_path, "garbage\n");
     tg_engine_tick(&eng, now_ns);
     now_ns += TICK_NS;
@@ -791,7 +839,7 @@ static void test_process_no_escalate_unknown_instance(void)
 
         env_up_with(false);
         setup_workers(main_pid, big, 300000, 0, 0);
-        tg_engine_trigger(&eng, now_ns);
+        trigger();
         ticks(5, FULL60_US);
         TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
         TG_CHECK(wait_exit(big, &status));
@@ -828,7 +876,7 @@ static void test_process_no_escalate_after_protected_seen(void)
     setup_workers(main_pid, big, 300000, 0, 0);
     snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
     write_file(p, "-1000\n");
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
     TG_CHECK(wait_exit(big, &status));
@@ -857,7 +905,7 @@ static void test_process_kill_then_escalate(void)
 
     env_up_with(false);
     setup_workers(main_pid, big, 300000, 0, 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
@@ -899,7 +947,7 @@ static void test_process_kill_then_calm(void)
 
     env_up_with(false);
     setup_workers(main_pid, big, 300000, 0, 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
     kill_at = eng.confirm.kill_ns;
@@ -925,7 +973,7 @@ static void test_process_not_dominant_kills_whole(void)
 
     env_up_with(false);
     setup_workers(main_pid, w1, 200000, w2, 200000);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 1);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 0);
@@ -949,7 +997,7 @@ static void test_process_dry_run(void)
 
     env_up_with(true);
     setup_workers(main_pid, big, 300000, 0, 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
@@ -976,7 +1024,7 @@ static void test_scope_cgroup(void)
     scope_cfg = TG_SCOPE_CGROUP;
     env_up_with(true);
     setup_workers(main_pid, big, 300000, 0, 0);
-    tg_engine_trigger(&eng, now_ns);
+    trigger();
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.dry_kills, 1);
     TG_CHECK_EQ_U64(eng.st.proc_kills, 0);
@@ -1022,6 +1070,7 @@ int main(void)
     TG_RUN(test_targets_full_is_reported);
     TG_RUN(test_unknown_protection_excludes_candidate);
     TG_RUN(test_stale_targets_block_kill);
+    TG_RUN(test_kill_waits_for_this_watch_scan);
     TG_RUN(test_late_tick);
     TG_RUN(test_sample_error);
     TG_RUN(test_loop_signal_stops);

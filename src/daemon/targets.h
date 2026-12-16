@@ -34,6 +34,7 @@ struct tg_targets {
     uint32_t skipped; /* 표가 가득 차서 빠진 후보 수 */
     const char *match; /* 후보로 삼을 이름 패턴(tg_match_name). NULL이면 모두. tg_targets_init이 NULL로 둔다 */
     uint64_t scanned_ns; /* 보호 상태까지 계산해 마친 단조 시각. 0이면 아직 계산하지 않았다 */
+    unsigned watch_gen;  /* 보호 상태를 몇 번째 관찰에서 확인했는가(tg_scanner_checked) */
 };
 
 void tg_targets_init(struct tg_targets *t);
@@ -48,6 +49,7 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep);
  * parent를 다시 읽어 next를 새로 만든다.
  *   - cur에 이미 있는 항목은 fd와 first_seen_ns를 그대로 가져온다(fd 공유).
  *   - 새 항목은 fd를 열고 first_seen_ns를 initial ? 0 : now_ns로 둔다.
+ *     보호 상태는 확인 전이므로 TG_PROTECT_UNKNOWN이다(tg_targets_mark가 채운다).
  *   - next의 이전 내용 중 cur에 없는 항목의 fd는 먼저 닫는다.
  * next와 cur는 서로 다른 표여야 한다. cur가 NULL이면 처음 만드는 것이다.
  * 실패하면 next는 비워지고 새로 연 fd는 닫힌다. cur는 건드리지 않는다.

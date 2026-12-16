@@ -23,7 +23,7 @@
 
 enum { EXIT_USAGE = 2, EXIT_CONFIG = 3, EXIT_RUNTIME = 4 };
 
-#define SCAN_INTERVAL_MS 1000 /* 후보 cgroup 목록을 다시 읽는 주기 (임시) */
+#define SCAN_INTERVAL_MS 1000 /* 관찰 중 후보를 다시 확인하는 주기이자 평소 스캔의 최소 간격 (임시) */
 #define STACK_PREFAULT_BYTES (64 * 1024)
 
 /* 구조체가 커서(수십 KiB) 정적으로 둔다. mlockall 대상에도 포함된다. */
@@ -132,6 +132,8 @@ static int run_daemon(const struct tg_config *cfg)
     if (rc != 0) {
         fprintf(stderr, "thrash-guard: 후보 탐색을 시작할 수 없다: %s: %s\n", cfg->target_parent,
                 strerror(-rc));
+        if (rc == -EMFILE || rc == -ENOSPC)
+            fputs("  inotify 한도(fs.inotify.max_user_instances, max_user_watches)가 찼을 수 있다.\n", stderr);
         goto fail_log;
     }
 
