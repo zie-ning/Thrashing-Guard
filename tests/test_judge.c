@@ -545,7 +545,7 @@ static void test_grace_top_holds_others(void)
     TG_CHECK(d.kind == TG_J_KILL);
     TG_CHECK(d.cand_index == 0);
     /* 그 1등을 처리할 수 없어 다음을 찾을 때 유예 중인 것은 고르지 않는다 */
-    TG_CHECK(tg_judge_next(&s.j, 1u, &d) == -1);
+    TG_CHECK(tg_judge_next(&s.j, 1u, &d) == TG_NEXT_HOLD);
 }
 
 static void test_late_entrant_holds_before_window_full(void)

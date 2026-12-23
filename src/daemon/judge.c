@@ -315,12 +315,16 @@ static int32_t pick_best(const struct tg_judge *j, uint32_t nc, uint32_t exclude
     return best;
 }
 
-int32_t tg_judge_next(const struct tg_judge *j, uint32_t exclude, struct tg_decision *d)
+int32_t tg_judge_next(struct tg_judge *j, uint32_t exclude, struct tg_decision *d)
 {
     int32_t best = pick_best(j, j->nstat, exclude);
 
-    if (best < 0 || j->stat[best].in_grace)
-        return -1;
+    if (best < 0)
+        return TG_NEXT_NONE;
+    if (j->stat[best].in_grace) {
+        j->watching = true; /* 종료 결정을 내며 끝낸 관찰을 되살린다. 윈도는 그대로다 */
+        return TG_NEXT_HOLD;
+    }
     d->cand_index = best;
     d->cand_max_bytes = j->stat[best].max_bytes;
     d->cand_growth_bytes = j->stat[best].growth_bytes;

@@ -187,9 +187,12 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
 /*
  * 직전 tg_judge_tick이 고른 후보를 처리할 수 없을 때 다음 후보를 고른다. exclude는 샘플 후보 배열 번호의
  * 비트 표시(1u << i)로, 이미 처리하지 못한 후보들이다. 같은 순위 규칙을 쓰고 정책은 다시 보지 않는다
- * (첫 결정에서 이미 통과했다). 찾으면 d의 후보 필드를 채우고 번호를, 없으면 -1을 돌려준다.
+ * (첫 결정에서 이미 통과했다). 찾으면 d의 후보 필드를 채우고 번호를, 없으면 TG_NEXT_NONE을 돌려준다.
+ * 남은 1등이 유예 중이면 TG_NEXT_HOLD를 돌려주고 윈도를 남긴 채 관찰을 이어 간다. 다음 틱에 다시 판단한다.
  */
-int32_t tg_judge_next(const struct tg_judge *j, uint32_t exclude, struct tg_decision *d);
+#define TG_NEXT_NONE (-1)
+#define TG_NEXT_HOLD (-2)
+int32_t tg_judge_next(struct tg_judge *j, uint32_t exclude, struct tg_decision *d);
 
 /* 직전 tg_judge_tick의 후보별 지표. 샘플 후보 배열과 같은 순서다. */
 const struct tg_cand_stat *tg_judge_stats(const struct tg_judge *j, uint32_t *n);
