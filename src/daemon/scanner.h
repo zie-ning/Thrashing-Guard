@@ -35,6 +35,7 @@ struct tg_scanner {
     atomic_uint scans;       /* 성공한 스캔 횟수 (통계) */
     atomic_uint scan_errors; /* 실패한 스캔 횟수 (통계) */
     atomic_uint max_scan_us; /* 끝난 스캔 한 번에 걸린 최대 시간 (통계) */
+    _Atomic uint64_t min_bytes; /* 표에 새로 담을 최소 memory.current. 메인이 갱신한다 */
     pthread_t thread;
     bool started;
     char parent[TG_CFG_PATH_CAP];
@@ -53,6 +54,9 @@ struct tg_scanner {
  */
 int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint64_t min_bytes,
                      uint32_t interval_ms);
+
+/* 다음 스캔부터 쓸 최소 크기를 바꾼다. 실행 중 MemTotal이 바뀌어도 judge의 크기 자격과 맞게 한다. */
+void tg_scanner_set_min_bytes(struct tg_scanner *s, uint64_t min_bytes);
 
 /*
  * 관찰의 시작과 끝을 알린다. 시작하면 스캔 스레드를 바로 깨워 목록과 보호 설정을 확인하게 한다.

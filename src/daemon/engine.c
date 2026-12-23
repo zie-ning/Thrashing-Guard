@@ -558,6 +558,11 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
             warn_sample_error(e, rc);
         }
     } else {
+        uint64_t total_kib = e->sbuf.s.mem_total_bytes / 1024;
+
+        /* 후보 표의 크기 기준을 지금의 MemTotal에 맞춘다(judge의 크기 자격과 같은 올림) */
+        if (total_kib > 0)
+            tg_scanner_set_min_bytes(e->scanner, (total_kib * e->cfg->min_size_pct + 99) / 100 * 1024);
         /* 이번 관찰에서 시작한 스캔이 끝나기 전에는 종료 대상을 정하지 않는다. 샘플은 그동안에도 쌓는다 */
         if (!tg_scanner_checked(e->scanner, t))
             e->sbuf.s.targets_stale = true;

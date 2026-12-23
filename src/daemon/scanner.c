@@ -93,6 +93,7 @@ static void scan_once(struct tg_scanner *s, int cur, bool full)
     int rc;
 
     rc = watch_parent(s);
+    s->tbl[nxt].min_bytes = atomic_load(&s->min_bytes);
     if (rc == 0)
         rc = tg_targets_rebuild(&s->tbl[nxt], &s->tbl[cur], s->parent, start);
     if (rc == 0) {
@@ -209,6 +210,11 @@ static void close_fds(struct tg_scanner *s)
     close_fd(&s->wake_fd);
 }
 
+void tg_scanner_set_min_bytes(struct tg_scanner *s, uint64_t min_bytes)
+{
+    atomic_store(&s->min_bytes, min_bytes);
+}
+
 int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint64_t min_bytes,
                      uint32_t interval_ms)
 {
@@ -224,7 +230,7 @@ int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match
     tg_targets_init(&s->tbl[0]);
     tg_targets_init(&s->tbl[1]);
     s->tbl[0].min_bytes = min_bytes;
-    s->tbl[1].min_bytes = min_bytes;
+    atomic_init(&s->min_bytes, min_bytes);
     atomic_init(&s->current, 0);
     atomic_init(&s->in_use, -1);
     atomic_init(&s->stop, false);

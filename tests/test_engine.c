@@ -536,6 +536,26 @@ static void test_targets_full_is_reported(void)
     TG_CHECK(strstr(strstr(logbuf, "targets full") + 1, "targets full") == NULL);
 }
 
+static void test_size_threshold_follows_mem_total(void)
+{
+    struct timespec ts = {0, 5 * 1000000L};
+    uint32_t n = 0;
+
+    env_up_with(true);
+    tg_scanner_stop(&sc);
+    /* 시작 때 계산한 기준이 지금의 MemTotal에 비해 너무 크면 표가 비어 있다 */
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, UINT64_MAX, 10) == 0);
+    trigger();
+    ticks(1, 0); /* 엔진이 MemTotal을 읽어 기준을 고친다 */
+    for (int i = 0; i < 400 && n == 0; i++) {
+        nanosleep(&ts, NULL);
+        n = tg_scanner_acquire(&sc)->n;
+        tg_scanner_release(&sc);
+    }
+    TG_CHECK(n > 0);
+    env_down();
+}
+
 static void restart_scanner(void)
 {
     tg_scanner_stop(&sc);
@@ -1069,6 +1089,7 @@ int main(void)
     TG_RUN(test_mem_available_guard);
     TG_RUN(test_growth_is_chosen);
     TG_RUN(test_targets_full_is_reported);
+    TG_RUN(test_size_threshold_follows_mem_total);
     TG_RUN(test_unknown_protection_excludes_candidate);
     TG_RUN(test_stale_targets_block_kill);
     TG_RUN(test_kill_waits_for_this_watch_scan);
