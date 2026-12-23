@@ -8,6 +8,7 @@
  * 이 파일은 초기화 단계라 stdio를 쓴다. 핵심 경로(이벤트 루프 이후)에서는 쓰지 않는다.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <poll.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 #include "engine.h"
 #include "envcheck.h"
 #include "loop.h"
+#include "procfs.h"
 #include "scanner.h"
 #include "selfprot.h"
 
@@ -92,6 +94,49 @@ static void log_msg(enum tg_log_level lv, const char *msg)
 }
 
 /* 데몬 본체. 시작 단계의 오류는 stderr로 알리고 시작을 거부한다. */
+/* 후보 표에 담을 최소 크기: 전체 메모리의 pct%. 종료 자격(judge)과 같은 올림 기준이다 */
+static int read_min_bytes(uint32_t pct, uint64_t *out)
+{
+    char buf[8192];
+    struct tg_meminfo mi;
+    uint64_t found = 0;
+    size_t len = 0;
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    int rc;
+
+    if (fd < 0)
+        return -errno;
+    rc = tg_read_fd(fd, buf, sizeof(buf), &len);
+    close(fd);
+    if (rc == 0)
+        rc = tg_meminfo_parse(buf, len, &mi, &found);
+    if (rc != 0)
+        return rc;
+    if ((found & 1u) == 0) /* MemTotal은 tg_meminfo_fields의 0번 */
+        return -EINVAL;
+    *out = (mi.mem_total_kb * pct + 99) / 100 * 1024;
+    return 0;
+}
+
+/*
+ * 이름이 맞는 cgroup 하나를 크기와 상관없이 찾는다. 후보 표는 큰 것만 담으므로, 표가 비었다고
+ * 후보가 없는 것은 아니다.
+ */
+static bool find_named_child(const struct tg_config *cfg, char *name, size_t cap)
+{
+    static struct tg_targets probe;
+    bool found = false;
+
+    tg_targets_init(&probe);
+    probe.match = cfg->target_match;
+    if (tg_targets_rebuild(&probe, NULL, cfg->target_parent, 0) == 0 && probe.n > 0) {
+        snprintf(name, cap, "%s", probe.t[0].name);
+        found = true;
+    }
+    tg_targets_release(&probe, NULL);
+    return found;
+}
+
 static int run_daemon(const struct tg_config *cfg)
 {
     struct tg_selfprot_opts sp;
@@ -101,6 +146,7 @@ static int run_daemon(const struct tg_config *cfg)
     char sample_child[TG_TARGET_NAME_CAP];
     bool have_child = false;
     bool env_fail = false;
+    uint64_t min_bytes = 0;
     int sig_fd;
     int trigger_fd;
     int rc;
@@ -128,7 +174,13 @@ static int run_daemon(const struct tg_config *cfg)
     if (spr.oom_adj_err > 0)
         log_msg(TG_LOG_WARN, "self protection: oom_score_adj failed");
 
-    rc = tg_scanner_start(&g_scanner, cfg->target_parent, cfg->target_match, SCAN_INTERVAL_MS);
+    rc = read_min_bytes(cfg->min_size_pct, &min_bytes);
+    if (rc != 0) {
+        fprintf(stderr, "thrash-guard: /proc/meminfo를 읽을 수 없다: %s\n", strerror(-rc));
+        goto fail_log;
+    }
+
+    rc = tg_scanner_start(&g_scanner, cfg->target_parent, cfg->target_match, min_bytes, SCAN_INTERVAL_MS);
     if (rc != 0) {
         fprintf(stderr, "thrash-guard: 후보 탐색을 시작할 수 없다: %s: %s\n", cfg->target_parent,
                 strerror(-rc));
@@ -138,17 +190,9 @@ static int run_daemon(const struct tg_config *cfg)
     }
 
     /* 후보가 하나도 없으면 데몬은 아무것도 종료하지 못한다. 켜져 있어도 동작하지 않는 상태를 알린다. */
-    {
-        const struct tg_targets *t = tg_scanner_acquire(&g_scanner);
-        bool none = t->n == 0;
-
-        if (!none)
-            memcpy(sample_child, t->t[0].name, sizeof(sample_child));
-        tg_scanner_release(&g_scanner);
-        if (none)
-            log_msg(TG_LOG_WARN, "no cgroup under target_parent matches target_match, nothing will be terminated");
-        have_child = !none;
-    }
+    have_child = find_named_child(cfg, sample_child, sizeof(sample_child));
+    if (!have_child)
+        log_msg(TG_LOG_WARN, "no cgroup under target_parent matches target_match, nothing will be terminated");
 
     /* 실행 환경 점검: 종료 때에야 드러날 문제를 시작 때 알린다. 실제 종료 모드에서는 시작을 거부한다. */
     tg_env_check(cfg->target_parent, have_child ? sample_child : NULL, &env);

@@ -81,6 +81,7 @@ enum tg_judge_reason {
     TG_R_STALE_TARGETS, /* 후보 표의 보호 상태가 너무 낡았다. 종료하지 않는다 */
     TG_R_NO_CANDIDATE,  /* 판단할 수 있는 후보가 없다 (보호·유예·윈도 덜 참) */
     TG_R_NO_CULPRIT,    /* 후보는 있으나 모두 자격(최소 사용량) 미달이다 */
+    TG_R_GRACE,         /* 1등이 유예 중이다. 다른 후보를 대신 종료하지 않는다 */
     TG_R_COOLDOWN,      /* 쿨다운 중 */
     TG_R_HOURLY_LIMIT,  /* 시간당 상한 도달 */
 };
@@ -97,10 +98,11 @@ struct tg_cand_stat {
     bool ready;      /* 윈도가 가득 찼다 */
     bool in_grace;   /* 유예 중 */
     bool is_protected;
-    bool eligible;   /* ready && !유예 && !보호 && 최대 사용량 >= 최소 */
+    bool qualified;  /* 순위에 넣는다: (ready || 유예 중) && !보호 && 최대 사용량 >= 최소. 유예 중인 것도 포함 */
+    bool eligible;   /* qualified && !유예 */
     bool growing;    /* 증가량 >= 최소 증가 */
-    uint64_t max_bytes;    /* 윈도 안 최대 사용량. ready가 아니면 0 */
-    uint64_t growth_bytes; /* 최대 - 윈도 첫 샘플. ready가 아니면 0 */
+    uint64_t max_bytes;    /* 윈도 안 최대 사용량. ready도 유예 중도 아니면 0 */
+    uint64_t growth_bytes; /* 최대 - 윈도 첫 샘플. ready도 유예 중도 아니면 0 */
 };
 
 struct tg_decision {
@@ -185,9 +187,12 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
 /*
  * 직전 tg_judge_tick이 고른 후보를 처리할 수 없을 때 다음 후보를 고른다. exclude는 샘플 후보 배열 번호의
  * 비트 표시(1u << i)로, 이미 처리하지 못한 후보들이다. 같은 순위 규칙을 쓰고 정책은 다시 보지 않는다
- * (첫 결정에서 이미 통과했다). 찾으면 d의 후보 필드를 채우고 번호를, 없으면 -1을 돌려준다.
+ * (첫 결정에서 이미 통과했다). 찾으면 d의 후보 필드를 채우고 번호를, 없으면 TG_NEXT_NONE을 돌려준다.
+ * 남은 1등이 유예 중이면 TG_NEXT_HOLD를 돌려주고 윈도를 남긴 채 관찰을 이어 간다. 다음 틱에 다시 판단한다.
  */
-int32_t tg_judge_next(const struct tg_judge *j, uint32_t exclude, struct tg_decision *d);
+#define TG_NEXT_NONE (-1)
+#define TG_NEXT_HOLD (-2)
+int32_t tg_judge_next(struct tg_judge *j, uint32_t exclude, struct tg_decision *d);
 
 /* 직전 tg_judge_tick의 후보별 지표. 샘플 후보 배열과 같은 순서다. */
 const struct tg_cand_stat *tg_judge_stats(const struct tg_judge *j, uint32_t *n);

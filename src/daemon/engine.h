@@ -71,6 +71,7 @@ struct tg_engine {
     bool delay_warned; /* 이번 관찰에서 지연 경고를 이미 남겼다 */
     bool error_warned; /* 이번 관찰에서 샘플 읽기 실패를 이미 알렸다 */
     bool skipped_warned; /* 이번 관찰에서 후보 표가 가득 찬 것을 이미 알렸다 */
+    bool holding; /* 남은 1등의 유예를 기다리는 중이다. 같은 건너뜀 로그를 되풀이하지 않는다 */
     uint64_t interval_ns;
     uint64_t deadline_ns; /* 다음 틱 예정 시각 */
 

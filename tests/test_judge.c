@@ -508,12 +508,69 @@ static void test_grace_excludes_candidate(void)
     d = run_until(&s, 100, 60);
     TG_CHECK_EQ_U64(s.ticks, 41);
     TG_CHECK(d.kind == TG_J_SKIP);
-    TG_CHECK(d.reason == TG_R_NO_CANDIDATE);
+    TG_CHECK(d.reason == TG_R_GRACE);
 
     /* 같은 사유는 다시 알리지 않고, 유예(30초 = 120샘플)가 끝나는 순간 종료 결정이 난다 */
     d = run_until(&s, 200, 60);
     TG_CHECK(d.kind == TG_J_KILL);
     TG_CHECK_EQ_U64(s.ticks, 120);
+}
+
+static void test_grace_top_holds_others(void)
+{
+    struct sim s;
+    struct tg_decision d;
+
+    /* 1등(더 큰 A)이 유예 중이면 B를 대신 종료하지 않는다 */
+    sim_init(&s, 2);
+    s.mem[0] = MIB(600);
+    s.mem[1] = MIB(150);
+    s.first_seen[0] = s.now;
+    tg_judge_trigger(&s.j);
+    d = run_until(&s, 100, 60);
+    TG_CHECK(d.kind == TG_J_SKIP);
+    TG_CHECK(d.reason == TG_R_GRACE);
+    d = run_until(&s, 200, 60);
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK(d.cand_index == 0);
+    TG_CHECK_EQ_U64(s.ticks, 120);
+
+    /* 유예 중인 것이 1등이 아니면 1등을 그대로 종료한다 */
+    sim_init(&s, 2);
+    s.mem[0] = MIB(600);
+    s.mem[1] = MIB(150);
+    s.first_seen[1] = s.now;
+    tg_judge_trigger(&s.j);
+    d = run_until(&s, 100, 60);
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK(d.cand_index == 0);
+    /* 그 1등을 처리할 수 없어 다음을 찾을 때 유예 중인 것은 고르지 않는다 */
+    TG_CHECK(tg_judge_next(&s.j, 1u, &d) == TG_NEXT_HOLD);
+}
+
+static void test_late_entrant_holds_before_window_full(void)
+{
+    struct sim s;
+    struct tg_decision d;
+
+    /* 큰 B가 관찰 도중에 표에 들어온다. 윈도가 덜 찼어도 유예 중인 1등이므로 A를 대신 종료하지 않는다 */
+    sim_init(&s, 2);
+    s.mem[0] = MIB(150);
+    s.mem[1] = MIB(600);
+    s.absent = 2u;
+    tg_judge_trigger(&s.j);
+    d = run_until(&s, 36, 60);
+    TG_CHECK(d.kind == TG_J_WATCHING);
+    s.absent = 0;
+    s.first_seen[1] = s.now + TICK_NS; /* 다음 샘플에서 처음 담긴다 */
+    d = run_until(&s, 100, 60);
+    TG_CHECK_EQ_U64(s.ticks, 41);
+    TG_CHECK(d.kind == TG_J_SKIP);
+    TG_CHECK(d.reason == TG_R_GRACE);
+    /* 유예가 끝나면 B를 종료한다 */
+    d = run_until(&s, 200, 60);
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK(d.cand_index == 1);
 }
 
 static void test_policy_blocks(void)
@@ -878,6 +935,7 @@ static void test_names(void)
 {
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_NO_CULPRIT), "no_culprit") == 0);
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_CALM), "calm") == 0);
+    TG_CHECK(strcmp(tg_judge_reason_name(TG_R_GRACE), "grace") == 0);
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_MEM_AVAILABLE), "mem_available") == 0);
     TG_CHECK(strcmp(tg_judge_kind_name(TG_J_KILL), "kill") == 0);
     TG_CHECK(strcmp(tg_judge_kind_name(TG_J_SKIP), "skip") == 0);
@@ -907,6 +965,8 @@ int main(void)
     TG_RUN(test_protected_excluded);
     TG_RUN(test_protected_single_only);
     TG_RUN(test_grace_excludes_candidate);
+    TG_RUN(test_grace_top_holds_others);
+    TG_RUN(test_late_entrant_holds_before_window_full);
     TG_RUN(test_policy_blocks);
     TG_RUN(test_counter_reset);
     TG_RUN(test_gap_equal_to_window_discards_old);

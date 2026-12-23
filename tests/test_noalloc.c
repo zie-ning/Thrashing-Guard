@@ -213,6 +213,7 @@ static void test_no_alloc_after_init(void)
                          "MemAvailable:      51200 kB\n");
 
     tg_config_defaults(&cfg);
+    cfg.startup_grace_sec = 0; /* 시작하자마자 종료 경로를 지나게 한다 */
     snprintf(cfg.target_parent, sizeof(cfg.target_parent), "%s", parent);
     cfg.sustain_sec = 1;
     cfg.sample_interval_ms = 250;
@@ -223,7 +224,7 @@ static void test_no_alloc_after_init(void)
     o.nslots = 64;
     o.sink = count_sink;
     TG_CHECK(tg_log_open(&lg, &o) == 0);
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
     TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, io_path, mem_path) == 0);
     now = tg_now_ns();
     sleep_ms(100); /* 스레드가 자리를 잡게 한다 */

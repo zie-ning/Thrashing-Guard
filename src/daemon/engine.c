@@ -173,7 +173,7 @@ static void log_single_only_skip(struct tg_engine *e, const char *name, const ch
 {
     struct tg_buf b;
 
-    if (!log_start(e, TG_LOG_INFO, &b))
+    if (e->holding || !log_start(e, TG_LOG_INFO, &b))
         return;
     tg_buf_str(&b, "judge skip");
     tg_buf_kv_str(&b, "reason", "single_only");
@@ -283,7 +283,7 @@ static void log_hourly_hold(struct tg_engine *e, const char *name)
 {
     struct tg_buf b;
 
-    if (!log_start(e, TG_LOG_INFO, &b))
+    if (e->holding || !log_start(e, TG_LOG_INFO, &b))
         return;
     tg_buf_str(&b, "judge skip");
     tg_buf_kv_str(&b, "reason", tg_policy_verdict_name(TG_POLICY_HOURLY_LIMIT));
@@ -426,14 +426,21 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     return TRY_WHOLE;
 }
 
+/* 종료 결정을 처리한 뒤 관찰을 어떻게 할지 */
+enum kill_next {
+    KILL_END,     /* 관찰을 끝낸다 */
+    KILL_CONFIRM, /* 새 윈도로 확인한다 */
+    KILL_HOLD,    /* 남은 1등이 유예 중이다. 윈도를 남긴 채 계속 본다 */
+};
+
 /*
  * 종료 결정을 처리한다. 고른 후보를 처리할 수 없으면 다음 후보로 넘어간다.
  * 정책 기록: 통째 종료는 성공했을 때 1회(실패하면 다음 관찰에서 다시 시도). 하나만 종료하면 확인 구간이
  * 끝날 때 1회. 확인 구간 중 다른 cgroup을 종료하면 별개 사건이라 앞 사건을 먼저 기록한다.
- * 반환값: 계속 지켜봐야 하면 true(하나만 종료해 확인 구간을 열었거나, 확인 중인데 지금 처리할 후보가 없다).
+ * 확인 중인데 지금 처리할 후보가 없으면 KILL_CONFIRM이다.
  */
 /* 핵심 경로: 할당 금지 */
-static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct tg_decision *d,
+static enum kill_next handle_kill(struct tg_engine *e, const struct tg_targets *t, struct tg_decision *d,
                         uint64_t now_ns)
 {
     bool confirming = e->confirm.active;
@@ -446,31 +453,43 @@ static bool handle_kill(struct tg_engine *e, const struct tg_targets *t, struct 
         enum try_result r = try_candidate(e, t, d, confirming, now_ns, &rc, &saw_protected);
 
         switch (r) {
-        case TRY_SKIP:
+        case TRY_SKIP: {
+            int32_t next;
+
             exclude |= 1u << (uint32_t)d->cand_index;
-            if (tg_judge_next(&e->judge, exclude, d) >= 0)
+            next = tg_judge_next(&e->judge, exclude, d);
+            if (next >= 0)
                 continue;
+            if (next == TG_NEXT_HOLD) {
+                if (!e->holding) {
+                    e->holding = true;
+                    e->st.skips++;
+                    log_event(e, TG_LOG_INFO, "judge skip reason=grace");
+                }
+                return KILL_HOLD;
+            }
             e->st.skips++;
             log_event(e, TG_LOG_INFO, "judge skip reason=no_killable");
             /* 확인 중이면 진정·확대·기한 중 하나로 끝날 때까지 지켜본다(그래야 앞 종료가 정책에 기록된다) */
-            return confirming;
+            return confirming ? KILL_CONFIRM : KILL_END;
+        }
         case TRY_ESCALATED:
             confirm_end(e, "escalate");
-            return false;
+            return KILL_END;
         case TRY_WHOLE:
             if (confirming)
                 confirm_end(e, "other");
             if (rc == 0)
                 tg_policy_record_kill(&e->policy, now_ns);
-            return false;
+            return KILL_END;
         case TRY_ONE:
             if (confirming)
                 confirm_end(e, "other");
             confirm_start(e, name, tg_targets_find(t, name), now_ns);
             e->confirm.saw_protected = saw_protected;
-            return true;
+            return KILL_CONFIRM;
         }
-        return false;
+        return KILL_END;
     }
 }
 
@@ -484,6 +503,7 @@ void tg_engine_trigger(struct tg_engine *e, uint64_t now_ns)
     e->delay_warned = false;
     e->error_warned = false;
     e->skipped_warned = false;
+    e->holding = false;
     e->deadline_ns = now_ns; /* 첫 샘플을 바로 찍어 PSI 기준점을 잡는다 */
     tg_scanner_watch(e->scanner, true); /* 후보 목록과 보호 설정을 바로 확인하게 한다 */
     log_event(e, TG_LOG_INFO, "trigger watch start");
@@ -558,6 +578,11 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
             warn_sample_error(e, rc);
         }
     } else {
+        uint64_t total_kib = e->sbuf.s.mem_total_bytes / 1024;
+
+        /* 후보 표의 크기 기준을 지금의 MemTotal에 맞춘다(judge의 크기 자격과 같은 올림) */
+        if (total_kib > 0)
+            tg_scanner_set_min_bytes(e->scanner, (total_kib * e->cfg->min_size_pct + 99) / 100 * 1024);
         /* 이번 관찰에서 시작한 스캔이 끝나기 전에는 종료 대상을 정하지 않는다. 샘플은 그동안에도 쌓는다 */
         if (!tg_scanner_checked(e->scanner, t))
             e->sbuf.s.targets_stale = true;
@@ -566,18 +591,26 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
         case TG_J_WATCHING:
             break;
         case TG_J_SKIP:
+            e->holding = false;
             e->st.skips++;
             log_skip(e, &d);
             break;
-        case TG_J_KILL:
-            if (handle_kill(e, t, &d, now_ns)) {
+        case TG_J_KILL: {
+            bool was_holding = e->holding;
+            enum kill_next next = handle_kill(e, t, &d, now_ns);
+
+            if (next == KILL_CONFIRM) {
                 /* 하나만 종료했다: 종료 전 기록을 버리고 새 윈도로 확인한다 */
                 tg_judge_trigger(&e->judge);
-            } else {
+            } else if (next == KILL_END) {
                 e->watching = false;
             }
-            log_candidates(e, &e->sbuf);
+            if (next != KILL_HOLD)
+                e->holding = false;
+            if (next != KILL_HOLD || !was_holding)
+                log_candidates(e, &e->sbuf);
             break;
+        }
         case TG_J_IDLE:
             if (d.reason == TG_R_CALM) {
                 e->st.calms++;

@@ -183,6 +183,7 @@ static void env_up_with(bool dry_run)
     cfg.dry_run = dry_run;
     cfg.io_full_pct = io_cfg_pct;
     cfg.kill_scope = scope_cfg;
+    cfg.startup_grace_sec = 0; /* 유예는 test_judge에서 가짜 시각으로 확인한다 */
 
     loglen = 0;
     logbuf[0] = '\0';
@@ -190,7 +191,7 @@ static void env_up_with(bool dry_run)
     o.nslots = 64;
     o.sink = test_sink;
     TG_CHECK(tg_log_open(&lg, &o) == 0);
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 60000) == 0);
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 60000) == 0);
     TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, use_io ? io_path : NULL, mem_path) == 0);
     now_ns = tg_now_ns(); /* 후보 표의 갱신 시각(실제 단조 시계)과 같은 시계를 쓴다 */
     env_up = true;
@@ -526,7 +527,7 @@ static void test_targets_full_is_reported(void)
         snprintf(name, sizeof(name), "X%02d", i);
         mk_cg(name, MIB(1));
     }
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 60000) == 0);
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 60000) == 0);
     trigger();
     ticks(2, 0);
     ticks(1, 0); /* 같은 관찰에서는 한 번만 알린다 */
@@ -535,10 +536,30 @@ static void test_targets_full_is_reported(void)
     TG_CHECK(strstr(strstr(logbuf, "targets full") + 1, "targets full") == NULL);
 }
 
+static void test_size_threshold_follows_mem_total(void)
+{
+    struct timespec ts = {0, 5 * 1000000L};
+    uint32_t n = 0;
+
+    env_up_with(true);
+    tg_scanner_stop(&sc);
+    /* 시작 때 계산한 기준이 지금의 MemTotal에 비해 너무 크면 표가 비어 있다 */
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, UINT64_MAX, 10) == 0);
+    trigger();
+    ticks(1, 0); /* 엔진이 MemTotal을 읽어 기준을 고친다 */
+    for (int i = 0; i < 400 && n == 0; i++) {
+        nanosleep(&ts, NULL);
+        n = tg_scanner_acquire(&sc)->n;
+        tg_scanner_release(&sc);
+    }
+    TG_CHECK(n > 0);
+    env_down();
+}
+
 static void restart_scanner(void)
 {
     tg_scanner_stop(&sc);
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 60000) == 0);
+    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 60000) == 0);
 }
 
 static void test_unknown_protection_excludes_candidate(void)
@@ -894,6 +915,50 @@ static void test_process_no_escalate_after_protected_seen(void)
     reap(main_pid);
 }
 
+/*
+ * 1등 A는 보호 프로세스 때문에 처리할 수 없고 남은 B는 유예 중이다. 관찰을 끝내지 않고 기다렸다가
+ * B의 유예가 끝나면 종료한다.
+ */
+static void test_process_holds_for_grace_candidate(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+    char k[8];
+    char p[256];
+    char *first;
+
+    env_up_with(false);
+    set_current("B", MIB(200));
+    setup_workers(main_pid, big, 300000, 0, 0);
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
+    write_file(p, "-1000\n");
+    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)big);
+    write_file(p, "-1000\n");
+    eng.judge.grace_sec = 30;
+    for (uint32_t i = 0; i < sc.tbl[0].n; i++) {
+        if (strcmp(sc.tbl[0].t[i].name, "A") == 0)
+            sc.tbl[0].t[i].first_seen_ns = 0; /* A만 유예가 없다. 스캔 스레드는 관찰 전이라 쉬고 있다 */
+    }
+
+    trigger();
+    ticks(12, FULL60_US);
+    TG_CHECK(tg_engine_watching(&eng));
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+
+    eng.judge.grace_sec = 0; /* B의 유예가 끝났다 */
+    ticks(1, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    read_kill("B", k, sizeof(k));
+    TG_CHECK(strcmp(k, "1") == 0);
+    env_down();
+    first = strstr(logbuf, "reason=single_only cand=A");
+    TG_CHECK(first != NULL && strstr(first + 1, "reason=single_only cand=A") == NULL);
+    first = strstr(logbuf, "judge skip reason=grace");
+    TG_CHECK(first != NULL && strstr(first + 1, "judge skip reason=grace") == NULL);
+    reap(main_pid);
+    reap(big);
+}
+
 /* 워커 하나만 죽이고, 그래도 스래싱이면 같은 cgroup을 쿨다운 없이 통째로 확대한다. 정책에는 1회만 센다 */
 static void test_process_kill_then_escalate(void)
 {
@@ -1068,6 +1133,7 @@ int main(void)
     TG_RUN(test_mem_available_guard);
     TG_RUN(test_growth_is_chosen);
     TG_RUN(test_targets_full_is_reported);
+    TG_RUN(test_size_threshold_follows_mem_total);
     TG_RUN(test_unknown_protection_excludes_candidate);
     TG_RUN(test_stale_targets_block_kill);
     TG_RUN(test_kill_waits_for_this_watch_scan);
@@ -1077,6 +1143,7 @@ int main(void)
     TG_RUN(test_loop_trigger_then_stop);
     TG_RUN(test_trigger_open_failure);
     TG_RUN(test_process_kill_then_escalate);
+    TG_RUN(test_process_holds_for_grace_candidate);
     TG_RUN(test_process_no_escalate_unknown_instance);
     TG_RUN(test_process_no_escalate_after_protected_seen);
     TG_RUN(test_process_kill_then_calm);

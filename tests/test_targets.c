@@ -84,7 +84,7 @@ static void test_rebuild_basic(void)
     }
 
     tg_targets_init(&x);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 777, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 777) == 0);
     TG_CHECK_EQ_U64(x.n, 2);
     TG_CHECK_EQ_U64(x.skipped, 0);
     a = tg_targets_find(&x, "a");
@@ -96,7 +96,7 @@ static void test_rebuild_basic(void)
         TG_CHECK(fd_open(a->pressure_fd));
         TG_CHECK(fd_open(a->current_fd));
         TG_CHECK(a->pressure_fd != a->current_fd);
-        TG_CHECK_EQ_U64(a->first_seen_ns, 0); /* initial은 유예 면제 */
+        TG_CHECK_EQ_U64(a->first_seen_ns, 777); /* 처음 담은 것도 유예한다 */
     }
 
     tg_targets_release(&x, NULL);
@@ -120,7 +120,7 @@ static void test_rebuild_reuse_and_remove(void)
     mk_cg("b", true, true);
     tg_targets_init(&x);
     tg_targets_init(&y);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 100, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 100) == 0);
     a_fd = tg_targets_find(&x, "a")->pressure_fd;
     b_pfd = tg_targets_find(&x, "b")->pressure_fd;
     b_sfd = tg_targets_find(&x, "b")->current_fd;
@@ -128,11 +128,11 @@ static void test_rebuild_reuse_and_remove(void)
     /* b가 사라지고 d가 생긴다 */
     rm_cg("b");
     mk_cg("d", true, true);
-    TG_CHECK(tg_targets_rebuild(&y, &x, root, 500, false) == 0);
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 500) == 0);
     TG_CHECK_EQ_U64(y.n, 2);
     e = tg_targets_find(&y, "a");
     TG_CHECK(e != NULL && e->pressure_fd == a_fd); /* fd 공유 */
-    TG_CHECK(e != NULL && e->first_seen_ns == 0);  /* 처음 발견 시각 유지 */
+    TG_CHECK(e != NULL && e->first_seen_ns == 100); /* 처음 담은 시각 유지 */
     e = tg_targets_find(&y, "d");
     TG_CHECK(e != NULL && e->first_seen_ns == 500); /* 새 항목은 지금 시각 */
     TG_CHECK(tg_targets_find(&y, "b") == NULL);
@@ -141,7 +141,7 @@ static void test_rebuild_reuse_and_remove(void)
     TG_CHECK(fd_open(b_sfd));
 
     /* x를 다시 만들 때 y에 없는 b의 fd가 닫힌다 */
-    TG_CHECK(tg_targets_rebuild(&x, &y, root, 900, false) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, &y, root, 900) == 0);
     TG_CHECK(!fd_open(b_pfd));
     TG_CHECK(!fd_open(b_sfd));
     TG_CHECK_EQ_U64(x.n, 2);
@@ -163,10 +163,10 @@ static void test_rebuild_failure_keeps_cur(void)
     mk_cg("a", true, true);
     tg_targets_init(&x);
     tg_targets_init(&y);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     a_fd = tg_targets_find(&x, "a")->pressure_fd;
 
-    TG_CHECK(tg_targets_rebuild(&y, &x, "/nonexistent/tg", 2, false) == -ENOENT);
+    TG_CHECK(tg_targets_rebuild(&y, &x, "/nonexistent/tg", 2) == -ENOENT);
     TG_CHECK_EQ_U64(y.n, 0);
     TG_CHECK(fd_open(a_fd)); /* 실패해도 현재 표는 그대로 */
     TG_CHECK_EQ_U64(x.n, 1);
@@ -187,7 +187,7 @@ static void test_recreated_cgroup_is_new_entry(void)
     mk_cg("a", true, true);
     tg_targets_init(&x);
     tg_targets_init(&y);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     e = tg_targets_find(&x, "a");
     TG_CHECK(e != NULL);
     if (e == NULL) {
@@ -195,7 +195,7 @@ static void test_recreated_cgroup_is_new_entry(void)
         rm_cg("a");
         return;
     }
-    TG_CHECK_EQ_U64(e->first_seen_ns, 0);
+    TG_CHECK_EQ_U64(e->first_seen_ns, 1);
     old_fd = e->current_fd;
 
     /* 같은 이름으로 다시 만들어진 cgroup: memory.current가 다른 파일이 되었다 */
@@ -204,7 +204,7 @@ static void test_recreated_cgroup_is_new_entry(void)
     touch(p);
     TG_CHECK(rename(p, q) == 0);
 
-    TG_CHECK(tg_targets_rebuild(&y, &x, root, 5, false) == 0);
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 5) == 0);
     e = tg_targets_find(&y, "a");
     TG_CHECK(e != NULL);
     if (e != NULL) {
@@ -232,14 +232,14 @@ static void test_match_filters_candidates(void)
 
     /* 패턴이 없으면(NULL) 모두 후보 */
     tg_targets_init(&x);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     TG_CHECK_EQ_U64(x.n, 4);
     tg_targets_release(&x, NULL);
 
     /* 패턴에 맞는 것만 후보가 된다 */
     tg_targets_init(&x);
     x.match = "docker-*.scope, myapp.service";
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     TG_CHECK_EQ_U64(x.n, 3);
     TG_CHECK(tg_targets_find(&x, "docker-1.scope") != NULL);
     TG_CHECK(tg_targets_find(&x, "docker-2.scope") != NULL);
@@ -250,7 +250,7 @@ static void test_match_filters_candidates(void)
     /* 맞는 이름이 없으면 후보 0개 */
     tg_targets_init(&x);
     x.match = "nomatch-*";
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     TG_CHECK_EQ_U64(x.n, 0);
     tg_targets_release(&x, NULL);
 
@@ -270,7 +270,7 @@ static void test_overflow(void)
         mk_cg(name, true, true);
     }
     tg_targets_init(&x);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     TG_CHECK_EQ_U64(x.n, TG_MAX_TARGETS);
     TG_CHECK_EQ_U64(x.skipped, 2);
 
@@ -286,7 +286,7 @@ static void test_overflow(void)
             mk_cg(name, true, true);
         }
         tg_targets_init(&y);
-        TG_CHECK(tg_targets_rebuild(&y, &x, root, 2, false) == 0);
+        TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
         TG_CHECK_EQ_U64(y.n, TG_MAX_TARGETS);
         TG_CHECK_EQ_U64(y.skipped, 5);
         for (uint32_t i = 0; i < TG_MAX_TARGETS; i++)
@@ -300,6 +300,93 @@ static void test_overflow(void)
 
     tg_targets_release(&x, NULL);
     for (int i = 0; i < 34; i++) {
+        snprintf(name, sizeof(name), "c%02d", i);
+        rm_cg(name);
+    }
+}
+
+static void write_current(const char *name, unsigned long long bytes)
+{
+    char p[256];
+    FILE *f;
+
+    snprintf(p, sizeof(p), "%s/%s/memory.current", root, name);
+    f = fopen(p, "w"); /* 같은 inode에 덮어쓴다 */
+    if (f != NULL) {
+        fprintf(f, "%llu\n", bytes);
+        fclose(f);
+    }
+}
+
+static void test_size_filter(void)
+{
+    struct tg_targets x;
+    struct tg_targets y;
+
+    mk_cg("big", true, true);
+    mk_cg("small", true, true);
+    write_current("big", 200);
+    write_current("small", 99);
+    tg_targets_init(&x);
+    tg_targets_init(&y);
+    x.min_bytes = 100;
+    y.min_bytes = 100;
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 10) == 0);
+    TG_CHECK_EQ_U64(x.n, 1);
+    TG_CHECK(tg_targets_find(&x, "big") != NULL);
+
+    /* 커지면 담고 그때부터 유예한다. 담은 것은 작아져도 남긴다 */
+    write_current("small", 100);
+    write_current("big", 1);
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 20) == 0);
+    TG_CHECK_EQ_U64(y.n, 2);
+    TG_CHECK(tg_targets_find(&y, "small") != NULL && tg_targets_find(&y, "small")->first_seen_ns == 20);
+    TG_CHECK(tg_targets_find(&y, "big") != NULL && tg_targets_find(&y, "big")->first_seen_ns == 10);
+
+    tg_targets_release(&x, &y);
+    tg_targets_release(&y, NULL);
+    rm_cg("big");
+    rm_cg("small");
+}
+
+static void test_full_table_drops_small(void)
+{
+    struct tg_targets x;
+    struct tg_targets y;
+    char name[16];
+    int small_fd;
+
+    for (int i = 0; i < TG_MAX_TARGETS; i++) {
+        snprintf(name, sizeof(name), "c%02d", i);
+        mk_cg(name, true, true);
+        write_current(name, 100);
+    }
+    tg_targets_init(&x);
+    tg_targets_init(&y);
+    x.min_bytes = 100;
+    y.min_bytes = 100;
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
+    TG_CHECK_EQ_U64(x.n, TG_MAX_TARGETS);
+    small_fd = tg_targets_find(&x, "c07")->current_fd;
+
+    /* c07이 작아지고 새 큰 후보가 생기면 c07을 빼고 담는다 */
+    write_current("c07", 10);
+    mk_cg("new", true, true);
+    write_current("new", 500);
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
+    TG_CHECK_EQ_U64(y.n, TG_MAX_TARGETS);
+    TG_CHECK_EQ_U64(y.skipped, 0);
+    TG_CHECK(tg_targets_find(&y, "new") != NULL);
+    TG_CHECK(tg_targets_find(&y, "c07") == NULL);
+    TG_CHECK(fd_open(small_fd)); /* 옛 표가 아직 들고 있다 */
+    TG_CHECK(tg_targets_rebuild(&x, &y, root, 3) == 0);
+    TG_CHECK_EQ_U64(x.n, TG_MAX_TARGETS);
+    TG_CHECK(tg_targets_find(&x, "c07") == NULL);
+
+    tg_targets_release(&x, &y);
+    tg_targets_release(&y, NULL);
+    rm_cg("new");
+    for (int i = 0; i < TG_MAX_TARGETS; i++) {
         snprintf(name, sizeof(name), "c%02d", i);
         rm_cg(name);
     }
@@ -321,7 +408,7 @@ static void test_long_name(void)
     mk_cg(name, true, true);
 
     tg_targets_init(&x);
-    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1, true) == 0);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
     TG_CHECK_EQ_U64(x.n, 1);
     TG_CHECK(tg_targets_find(&x, ok) != NULL);
 
@@ -370,14 +457,14 @@ static void test_scanner(void)
     mk_cg("a", true, true);
 
     /* 없는 경로면 시작하지 못한다 */
-    TG_CHECK(tg_scanner_start(&s, "/nonexistent/tg", NULL, 20) == -ENOENT);
+    TG_CHECK(tg_scanner_start(&s, "/nonexistent/tg", NULL, 0, 20) == -ENOENT);
     tg_scanner_stop(&s); /* 시작 실패 후 호출해도 안전 */
 
-    TG_CHECK(tg_scanner_start(&s, root, NULL, 20) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == 0);
     t = tg_scanner_acquire(&s);
     TG_CHECK_EQ_U64(t->n, 1);
     TG_CHECK(tg_targets_find(t, "a") != NULL);
-    TG_CHECK(tg_targets_find(t, "a")->first_seen_ns == 0);
+    TG_CHECK(tg_targets_find(t, "a")->first_seen_ns > 0);
     tg_scanner_release(&s);
 
     /* 새 항목이 나타나면 공개 표에 반영된다 */
@@ -405,7 +492,7 @@ static void test_scanner_holds_table(void)
     unsigned scans_before;
 
     mk_cg("a", true, true);
-    TG_CHECK(tg_scanner_start(&s, root, NULL, 20) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == 0);
 
     /* 메인이 표를 잡고 있는 동안에는 그 표가 바뀌지 않는다 */
     t = tg_scanner_acquire(&s);
@@ -463,7 +550,7 @@ static void test_scanner_sleeps_until_needed(void)
 
     mk_cg("a", true, true);
     touch_procs("a", true);
-    TG_CHECK(tg_scanner_start(&s, root, "a,e,nudge", 20) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, "a,e,nudge", 0, 20) == 0);
     t = tg_scanner_acquire(&s);
     first_ns = t->scanned_ns;
     TG_CHECK(tg_targets_find(t, "a")->protect == TG_PROTECT_NO);
@@ -512,7 +599,7 @@ static void test_scanner_watch_is_immediate(void)
 
     mk_cg("a", true, true);
     touch_procs("a", true);
-    TG_CHECK(tg_scanner_start(&s, root, NULL, 60000) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 60000) == 0);
     /* 간격이 1분이어도 관찰 시작은 기다리지 않는다 */
     tg_scanner_watch(&s, true);
     for (int i = 0; i < 150 && atomic_load(&s.scans) == 0; i++)
@@ -535,7 +622,7 @@ static void test_scanner_parent_recreated(void)
 {
     struct tg_scanner s;
 
-    TG_CHECK(tg_scanner_start(&s, root, NULL, 20) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == 0);
     TG_CHECK(rmdir(root) == 0);
     for (int i = 0; i < 150 && atomic_load(&s.scan_errors) == 0; i++)
         usleep(20000);
@@ -567,7 +654,7 @@ static void test_scanner_inotify_failure(void)
     low = old;
     low.rlim_cur = (rlim_t)next + 1; /* /proc은 열리고 inotify는 열리지 않는다 */
     TG_CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
-    TG_CHECK(tg_scanner_start(&s, root, NULL, 20) == -EMFILE);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == -EMFILE);
     TG_CHECK(setrlimit(RLIMIT_NOFILE, &old) == 0);
     tg_scanner_stop(&s);
     TG_CHECK(!fd_open(next)); /* 열었던 것은 닫는다 */
@@ -587,6 +674,8 @@ int main(void)
     TG_RUN(test_recreated_cgroup_is_new_entry);
     TG_RUN(test_match_filters_candidates);
     TG_RUN(test_overflow);
+    TG_RUN(test_size_filter);
+    TG_RUN(test_full_table_drops_small);
     TG_RUN(test_long_name);
     TG_RUN(test_scanner);
     TG_RUN(test_scanner_holds_table);
