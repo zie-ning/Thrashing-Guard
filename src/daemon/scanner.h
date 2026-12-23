@@ -47,10 +47,12 @@ struct tg_scanner {
 };
 
 /*
- * 첫 스캔을 동기로 끝낸 뒤 스레드를 시작한다. 이때 발견한 항목은 first_seen_ns=0(유예 면제).
+ * 첫 스캔을 동기로 끝낸 뒤 스레드를 시작한다. 이때 담은 항목도 그 시각부터 유예한다.
+ * min_bytes는 표에 새로 담을 최소 memory.current다(0이면 크기를 보지 않는다).
  * 첫 스캔이나 생성·삭제 감시(inotify) 등록이 실패하면 스레드를 만들지 않고 음수 errno를 돌려준다.
  */
-int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint32_t interval_ms);
+int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint64_t min_bytes,
+                     uint32_t interval_ms);
 
 /*
  * 관찰의 시작과 끝을 알린다. 시작하면 스캔 스레드를 바로 깨워 목록과 보호 설정을 확인하게 한다.

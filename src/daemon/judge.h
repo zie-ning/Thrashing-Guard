@@ -81,6 +81,7 @@ enum tg_judge_reason {
     TG_R_STALE_TARGETS, /* 후보 표의 보호 상태가 너무 낡았다. 종료하지 않는다 */
     TG_R_NO_CANDIDATE,  /* 판단할 수 있는 후보가 없다 (보호·유예·윈도 덜 참) */
     TG_R_NO_CULPRIT,    /* 후보는 있으나 모두 자격(최소 사용량) 미달이다 */
+    TG_R_GRACE,         /* 1등이 유예 중이다. 다른 후보를 대신 종료하지 않는다 */
     TG_R_COOLDOWN,      /* 쿨다운 중 */
     TG_R_HOURLY_LIMIT,  /* 시간당 상한 도달 */
 };
@@ -97,10 +98,11 @@ struct tg_cand_stat {
     bool ready;      /* 윈도가 가득 찼다 */
     bool in_grace;   /* 유예 중 */
     bool is_protected;
-    bool eligible;   /* ready && !유예 && !보호 && 최대 사용량 >= 최소 */
+    bool qualified;  /* 순위에 넣는다: (ready || 유예 중) && !보호 && 최대 사용량 >= 최소. 유예 중인 것도 포함 */
+    bool eligible;   /* qualified && !유예 */
     bool growing;    /* 증가량 >= 최소 증가 */
-    uint64_t max_bytes;    /* 윈도 안 최대 사용량. ready가 아니면 0 */
-    uint64_t growth_bytes; /* 최대 - 윈도 첫 샘플. ready가 아니면 0 */
+    uint64_t max_bytes;    /* 윈도 안 최대 사용량. ready도 유예 중도 아니면 0 */
+    uint64_t growth_bytes; /* 최대 - 윈도 첫 샘플. ready도 유예 중도 아니면 0 */
 };
 
 struct tg_decision {

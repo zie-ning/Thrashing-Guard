@@ -6,6 +6,7 @@
 #include "targets.h"
 
 #include "match.h"
+#include "procfs.h"
 #include "protect.h"
 
 #include <errno.h>
@@ -98,11 +99,46 @@ static bool same_cgroup(int dfd, const char *name, size_t nlen, const struct tg_
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
+/* memory.current를 읽는다. 읽지 못하면 false */
+static bool read_current(int fd, uint64_t *bytes)
+{
+    char buf[32];
+    size_t len = 0;
+
+    return tg_read_fd(fd, buf, sizeof(buf), &len) == 0 && tg_parse_u64(buf, len, bytes) == 0;
+}
+
+/*
+ * 가득 찬 표에서 뺄 항목을 고른다: cur에서 옮겨 온 것 중 min_bytes 미만이면서 가장 작은 것. 없으면 -1.
+ * 이번에 새로 연 항목은 빼지 않는다(cur에 없어 fd를 닫을 곳이 없어진다).
+ */
+static int find_small(const struct tg_targets *next, const struct tg_targets *cur)
+{
+    uint64_t least = next->min_bytes;
+    int found = -1;
+
+    for (uint32_t i = 0; i < next->n; i++) {
+        uint64_t bytes = 0;
+
+        if (!live_in(cur, &next->t[i]))
+            continue;
+        if (!read_current(next->t[i].current_fd, &bytes))
+            bytes = 0; /* 읽지 못하는 항목(사라지는 중)은 먼저 뺀다 */
+        if (bytes < least) {
+            least = bytes;
+            found = (int)i;
+        }
+    }
+    return found;
+}
+
 static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int dfd,
-                      const char *name, size_t nlen, uint64_t now_ns, bool initial, bool second)
+                      const char *name, size_t nlen, uint64_t now_ns, bool second)
 {
     const struct tg_target *old;
     struct tg_target *e;
+    uint64_t bytes = 0;
+    int slot = -1;
     int pfd;
     int sfd;
 
@@ -131,32 +167,42 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
     if (!second)
         return;
 
-    pfd = open_in_dir(dfd, name, nlen, "memory.pressure");
-    if (pfd < 0)
+    sfd = open_in_dir(dfd, name, nlen, "memory.current");
+    if (sfd < 0)
         return; /* 디렉터리가 아니거나 memory 컨트롤러가 없다 */
-    if (next->n >= TG_MAX_TARGETS) {
-        close(pfd);
-        next->skipped++;
+    /* 종료 자격에 못 미치는 크기는 담지 않는다. 커지면 다음 스캔에서 담는다 */
+    if (next->min_bytes > 0 && (!read_current(sfd, &bytes) || bytes < next->min_bytes)) {
+        close(sfd);
         return;
     }
-    sfd = open_in_dir(dfd, name, nlen, "memory.current");
-    if (sfd < 0) {
-        close(pfd);
+    pfd = open_in_dir(dfd, name, nlen, "memory.pressure");
+    if (pfd < 0) {
+        close(sfd);
         return;
+    }
+    if (next->n >= TG_MAX_TARGETS) {
+        slot = find_small(next, cur);
+        if (slot < 0) {
+            close(pfd);
+            close(sfd);
+            next->skipped++;
+            return;
+        }
     }
 
-    e = &next->t[next->n++];
+    /* 빼는 항목의 fd는 cur가 들고 있으므로 여기서 닫지 않는다 */
+    e = slot >= 0 ? &next->t[slot] : &next->t[next->n++];
     memcpy(e->name, name, nlen);
     e->name[nlen] = '\0';
     e->pressure_fd = pfd;
     e->current_fd = sfd;
-    e->first_seen_ns = initial ? 0 : now_ns;
+    e->first_seen_ns = now_ns;
     e->protect = TG_PROTECT_UNKNOWN; /* tg_targets_mark가 확인하기 전에는 보호로 다룬다 */
 }
 
 /* 디렉터리를 한 번 훑는다. */
 static int scan_pass(struct tg_targets *next, const struct tg_targets *cur, int dfd,
-                     uint64_t now_ns, bool initial, bool second)
+                     uint64_t now_ns, bool second)
 {
     char buf[4096];
     int rc = 0;
@@ -194,7 +240,7 @@ static int scan_pass(struct tg_targets *next, const struct tg_targets *cur, int 
             }
             add_entry(next, cur, dfd, buf + off + DIRENT_NAME_OFF,
                       strnlen(buf + off + DIRENT_NAME_OFF, (size_t)reclen - DIRENT_NAME_OFF),
-                      now_ns, initial, second);
+                      now_ns, second);
             off += reclen;
         }
     }
@@ -206,7 +252,7 @@ static int scan_pass(struct tg_targets *next, const struct tg_targets *cur, int 
  * 1회차에 기존 항목을 먼저 옮기고, 2회차에 새 항목을 남는 자리에 더한다.
  */
 int tg_targets_rebuild(struct tg_targets *next, const struct tg_targets *cur, const char *parent,
-                       uint64_t now_ns, bool initial)
+                       uint64_t now_ns)
 {
     int dfd;
     int rc;
@@ -217,9 +263,9 @@ int tg_targets_rebuild(struct tg_targets *next, const struct tg_targets *cur, co
     if (dfd < 0)
         return -errno;
 
-    rc = scan_pass(next, cur, dfd, now_ns, initial, false);
+    rc = scan_pass(next, cur, dfd, now_ns, false);
     if (rc == 0)
-        rc = scan_pass(next, cur, dfd, now_ns, initial, true);
+        rc = scan_pass(next, cur, dfd, now_ns, true);
     close(dfd);
 
     if (rc != 0)

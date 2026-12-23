@@ -94,7 +94,7 @@ static void scan_once(struct tg_scanner *s, int cur, bool full)
 
     rc = watch_parent(s);
     if (rc == 0)
-        rc = tg_targets_rebuild(&s->tbl[nxt], &s->tbl[cur], s->parent, start, false);
+        rc = tg_targets_rebuild(&s->tbl[nxt], &s->tbl[cur], s->parent, start);
     if (rc == 0) {
         /* 보호 상태까지 계산해야 공개한다. 실패하면 표가 낡아 가고 엔진이 종료를 막는다 */
         if (full) {
@@ -209,7 +209,8 @@ static void close_fds(struct tg_scanner *s)
     close_fd(&s->wake_fd);
 }
 
-int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint32_t interval_ms)
+int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint64_t min_bytes,
+                     uint32_t interval_ms)
 {
     pthread_attr_t attr;
     size_t plen = strlen(parent);
@@ -222,6 +223,8 @@ int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match
     memset(&s->thread, 0, sizeof(s->thread));
     tg_targets_init(&s->tbl[0]);
     tg_targets_init(&s->tbl[1]);
+    s->tbl[0].min_bytes = min_bytes;
+    s->tbl[1].min_bytes = min_bytes;
     atomic_init(&s->current, 0);
     atomic_init(&s->in_use, -1);
     atomic_init(&s->stop, false);
@@ -260,7 +263,7 @@ int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match
     if (rc == 0) {
         uint64_t now = tg_now_ns();
 
-        rc = tg_targets_rebuild(&s->tbl[0], NULL, s->parent, now, true);
+        rc = tg_targets_rebuild(&s->tbl[0], NULL, s->parent, now);
         if (rc == 0)
             rc = tg_targets_mark(&s->tbl[0], s->proc_fd, s->parent, now);
     }

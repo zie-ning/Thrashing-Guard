@@ -261,9 +261,13 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
         }
         if (first_in == sl->mem.filled)
             return;
-        if ((newest_ns - sl->mem.ns[(oldest + first_in) % cap]) + j->interval_ns < span_ns)
+        st->ready = (newest_ns - sl->mem.ns[(oldest + first_in) % cap]) + j->interval_ns >= span_ns;
+        /*
+         * 유예 중인 후보는 윈도가 덜 찼어도 쌓인 만큼으로 지표를 낸다. 종료하지 않고 "기다릴지"를
+         * 정하는 데만 쓰기 때문이다. 빼면 방금 커진 원인 대신 다른 후보가 종료될 수 있다.
+         */
+        if (!st->ready && !st->in_grace)
             return;
-        st->ready = true;
 
         for (uint32_t k = first_in; k < sl->mem.filled; k++) {
             uint64_t v = sl->mem.kib[(oldest + k) % cap];
@@ -276,8 +280,9 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
 
     st->max_bytes = max_kib * 1024;
     st->growth_bytes = max_kib > first_kib ? (max_kib - first_kib) * 1024 : 0;
-    st->eligible = !st->in_grace && (!st->is_protected || j->allow_protected) &&
-                   max_kib * 100 >= total_kib * j->min_size_pct && total_kib > 0;
+    st->qualified = (st->ready || st->in_grace) && (!st->is_protected || j->allow_protected) &&
+                    max_kib * 100 >= total_kib * j->min_size_pct && total_kib > 0;
+    st->eligible = st->qualified && !st->in_grace;
     st->growing = st->growth_bytes / 1024 * 100 >= total_kib * j->min_growth_pct && total_kib > 0;
 }
 
@@ -291,7 +296,10 @@ static bool better(const struct tg_cand_stat *a, const struct tg_cand_stat *b)
     return a->max_bytes > b->max_bytes;
 }
 
-/* exclude에 표시하지 않은 자격 있는 후보 중 가장 먼저 종료할 것. 없으면 -1 */
+/*
+ * exclude에 표시하지 않은 후보 중 1등. 없으면 -1. 유예 중인 것도 순위에 넣으므로, 종료하기 전에
+ * in_grace를 확인해야 한다(1등이 유예 중이면 다음 것을 대신 고르지 않는다).
+ */
 static int32_t pick_best(const struct tg_judge *j, uint32_t nc, uint32_t exclude)
 {
     int32_t best = -1;
@@ -299,7 +307,7 @@ static int32_t pick_best(const struct tg_judge *j, uint32_t nc, uint32_t exclude
     for (uint32_t i = 0; i < nc; i++) {
         const struct tg_cand_stat *st = &j->stat[i];
 
-        if (!st->eligible || (exclude & (1u << i)) != 0)
+        if (!st->qualified || (exclude & (1u << i)) != 0)
             continue;
         if (best < 0 || better(st, &j->stat[best]))
             best = (int32_t)i;
@@ -311,7 +319,7 @@ int32_t tg_judge_next(const struct tg_judge *j, uint32_t exclude, struct tg_deci
 {
     int32_t best = pick_best(j, j->nstat, exclude);
 
-    if (best < 0)
+    if (best < 0 || j->stat[best].in_grace)
         return -1;
     d->cand_index = best;
     d->cand_max_bytes = j->stat[best].max_bytes;
@@ -468,6 +476,10 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         skip_once(j, &d, ready_count > 0 ? TG_R_NO_CULPRIT : TG_R_NO_CANDIDATE);
         return d;
     }
+    if (j->stat[best].in_grace) {
+        skip_once(j, &d, TG_R_GRACE);
+        return d;
+    }
 
     switch (tg_policy_check(pol, s->now_ns)) {
     case TG_POLICY_COOLDOWN:
@@ -526,6 +538,8 @@ const char *tg_judge_reason_name(enum tg_judge_reason r)
         return "no_candidate";
     case TG_R_NO_CULPRIT:
         return "no_culprit";
+    case TG_R_GRACE:
+        return "grace";
     case TG_R_COOLDOWN:
         return "cooldown";
     case TG_R_HOURLY_LIMIT:

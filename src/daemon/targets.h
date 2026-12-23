@@ -8,6 +8,9 @@
  * 표를 만드는 쪽(스캔 스레드)과 읽는 쪽(메인 루프)이 이중 버퍼로 나뉜다. 두 표는 같은 항목의
  * fd를 공유하므로, 닫는 책임은 tg_targets_release 한 곳에 모아 둔다.
  *
+ * 표에는 memory.current가 min_bytes 이상인 것만 새로 담는다(docs/design/candidate-table.md). 담은 뒤에는
+ * 작아져도 남기고, 칸이 모자랄 때만 min_bytes 미만인 것을 뺀다.
+ *
  * 힙 할당을 하지 않는다. 디렉터리는 getdents64 시스템 콜과 스택 버퍼로 읽는다.
  */
 #ifndef TG_TARGETS_H
@@ -24,7 +27,7 @@ struct tg_target {
     char name[TG_TARGET_NAME_CAP]; /* target_parent 아래 디렉터리 이름 */
     int pressure_fd;               /* memory.pressure */
     int current_fd;                /* memory.current */
-    uint64_t first_seen_ns;        /* 처음 발견한 단조 시각. 데몬 시작 때 있던 항목은 0 */
+    uint64_t first_seen_ns;        /* 표에 처음 담은 단조 시각. 유예를 이때부터 센다 */
     uint8_t protect;               /* tg_protect_state. 0 = 보호 대상 아님, 그 밖은 후보에서 뺀다 */
 };
 
@@ -33,6 +36,7 @@ struct tg_targets {
     uint32_t n;
     uint32_t skipped; /* 표가 가득 차서 빠진 후보 수 */
     const char *match; /* 후보로 삼을 이름 패턴(tg_match_name). NULL이면 모두. tg_targets_init이 NULL로 둔다 */
+    uint64_t min_bytes;  /* 새로 담을 최소 memory.current. 0이면 크기를 보지 않는다. tg_targets_init이 0으로 둔다 */
     uint64_t scanned_ns; /* 보호 상태까지 계산해 마친 단조 시각. 0이면 아직 계산하지 않았다 */
     unsigned watch_gen;  /* 보호 상태를 몇 번째 관찰에서 확인했는가(tg_scanner_checked) */
 };
@@ -48,14 +52,16 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep);
 /*
  * parent를 다시 읽어 next를 새로 만든다.
  *   - cur에 이미 있는 항목은 fd와 first_seen_ns를 그대로 가져온다(fd 공유).
- *   - 새 항목은 fd를 열고 first_seen_ns를 initial ? 0 : now_ns로 둔다.
+ *   - 새 항목은 next->min_bytes 이상일 때만 fd를 열어 담고 first_seen_ns를 now_ns로 둔다.
  *     보호 상태는 확인 전이므로 TG_PROTECT_UNKNOWN이다(tg_targets_mark가 채운다).
+ *   - 표가 가득 차면 옮겨 온 항목 중 min_bytes 미만이면서 가장 작은 것을 빼고 담는다.
+ *     그런 항목이 없으면 담지 않고 next->skipped를 늘린다.
  *   - next의 이전 내용 중 cur에 없는 항목의 fd는 먼저 닫는다.
  * next와 cur는 서로 다른 표여야 한다. cur가 NULL이면 처음 만드는 것이다.
  * 실패하면 next는 비워지고 새로 연 fd는 닫힌다. cur는 건드리지 않는다.
  */
 int tg_targets_rebuild(struct tg_targets *next, const struct tg_targets *cur, const char *parent,
-                       uint64_t now_ns, bool initial);
+                       uint64_t now_ns);
 
 /* 이름으로 찾는다. 없으면 NULL. */
 const struct tg_target *tg_targets_find(const struct tg_targets *t, const char *name);
