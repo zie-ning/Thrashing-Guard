@@ -895,37 +895,46 @@ static void test_process_no_escalate_unknown_instance(void)
 }
 
 /*
- * 판단표(실제 /proc 기준)는 보호가 아니라고 했지만, 하나를 고를 때 그 cgroup에서 보호 프로세스(-1000)를
- * 봤다면 확인 구간 뒤에도 통째로 확대하지 않는다.
+ * 담을 때(실제 /proc 기준)는 보호가 아니라고 했지만, 하나를 고를 때 그 cgroup에서 보호 프로세스(-1000)를
+ * 봤다면 확인 구간 뒤에도 통째로 확대하지 않는다. 확대 직전의 재확인이 시간 예산을 넘겨 끝나지 않아도,
+ * 담을 때의 결과보다 최근에 본 것이 우선한다.
  */
 static void test_process_no_escalate_after_protected_seen(void)
 {
-    pid_t main_pid = spawn_sleeper();
-    pid_t big = spawn_sleeper();
-    char a[8];
-    char p[256];
-    int status = 0;
+    for (int timeout = 0; timeout < 2; timeout++) {
+        pid_t main_pid = spawn_sleeper();
+        pid_t big = spawn_sleeper();
+        const struct tg_target *tgt;
+        char a[8];
+        char p[256];
+        int status = 0;
 
-    env_up_with(false);
-    setup_workers(main_pid, big, 300000, 0, 0);
-    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
-    write_file(p, "-1000\n");
-    trigger();
-    ticks(5, FULL60_US);
-    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
-    TG_CHECK(wait_exit(big, &status));
-    forget(big);
-    TG_CHECK(eng.confirm.active);
-    TG_CHECK(eng.confirm.saw_protected);
+        env_up_with(false);
+        setup_workers(main_pid, big, 300000, 0, 0);
+        snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
+        write_file(p, "-1000\n");
+        trigger();
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+        TG_CHECK(wait_exit(big, &status));
+        forget(big);
+        TG_CHECK(eng.confirm.active);
+        TG_CHECK(eng.confirm.saw_protected);
+        tgt = tg_targets_find(tg_scanner_acquire(&sc), "A");
+        TG_CHECK(tgt != NULL && tgt->protect == TG_PROTECT_NO);
+        tg_scanner_release(&sc);
+        if (timeout)
+            eng.pick_budget_ns = 0; /* 재확인이 보호 프로세스를 보기 전에 예산이 끝난다 */
 
-    ticks(5, FULL60_US);
-    TG_CHECK_EQ_U64(eng.st.escalations, 0);
-    read_kill("A", a, sizeof(a));
-    TG_CHECK(strcmp(a, "") == 0); /* 보호 프로세스가 든 cgroup은 통째로 죽이지 않았다 */
-    TG_CHECK(alive(main_pid));
-    env_down();
-    TG_CHECK(strstr(logbuf, "reason=single_only cand=A why=escalate") != NULL);
-    reap(main_pid);
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.escalations, 0);
+        read_kill("A", a, sizeof(a));
+        TG_CHECK(strcmp(a, "") == 0); /* 보호 프로세스가 든 cgroup은 통째로 죽이지 않았다 */
+        TG_CHECK(alive(main_pid));
+        env_down();
+        TG_CHECK(strstr(logbuf, "reason=single_only cand=A why=escalate") != NULL);
+        reap(main_pid);
+    }
 }
 
 /*
