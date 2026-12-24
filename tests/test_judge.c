@@ -781,6 +781,102 @@ static void sim_io_init(struct sim *s, uint32_t io_pct)
     tg_judge_trigger(&s->j);
 }
 
+/* 예정 시각(250 ms 격자)보다 late_ns 늦게 찍힌 샘플. 다음 틱의 예정 시각은 밀리지 않는다. */
+static struct tg_decision sim_tick_late(struct sim *s, uint32_t sys_pct, uint64_t late_ns)
+{
+    struct tg_decision d;
+
+    s->now += late_ns;
+    d = sim_tick(s, sys_pct);
+    s->now -= late_ns;
+    return d;
+}
+
+/*
+ * 두 번째 틱만 1 ms 늦다. 41번째 샘플에서 시스템 윈도는 정확히 10초지만 후보 윈도는
+ * 2번째 샘플부터라 1 ms 모자란다. 이 정도 흔들림으로 후보를 준비되지 않았다고 보면 안 된다.
+ */
+static void test_jitter_keeps_candidate_ready(void)
+{
+    struct sim s;
+    struct tg_decision d;
+
+    sim_init(&s, 1);
+    tg_judge_trigger(&s.j);
+    for (int i = 1; i <= 40; i++) {
+        d = sim_tick_late(&s, 50, i == 2 ? 1000000 : 0);
+        TG_CHECK(d.kind == TG_J_WATCHING); /* 윈도가 차기 전에는 결정하지 않는다 */
+    }
+    d = sim_tick_late(&s, 50, 0);
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK(d.reason == TG_R_NONE);
+}
+
+/*
+ * 첫 틱만 1 ms 늦다. 41번째 샘플에서 후보 윈도는 찼지만 시스템 윈도가 1 ms 모자란다.
+ * 이때는 건너뜀 로그도 없이 판단을 거르므로 로그만으로는 알 수 없다.
+ */
+static void test_jitter_keeps_system_window_full(void)
+{
+    struct sim s;
+    struct tg_decision d;
+
+    sim_init(&s, 1);
+    tg_judge_trigger(&s.j);
+    for (int i = 1; i <= 40; i++) {
+        d = sim_tick_late(&s, 50, i == 1 ? 1000000 : 0);
+        TG_CHECK(d.kind == TG_J_WATCHING);
+    }
+    d = sim_tick_late(&s, 50, 0);
+    TG_CHECK(d.kind == TG_J_KILL);
+}
+
+/*
+ * 틱이 0.5 us씩 번갈아 늦다. 샘플 간격을 us로 바꾸며 버린 나머지가 칸마다 쌓여 시스템 윈도의 합이
+ * 계속 10초에 못 미치더라도, 종료 결정이 무기한 막히면 안 된다.
+ */
+static void test_submicro_jitter_does_not_block_forever(void)
+{
+    struct sim s;
+    struct tg_decision d;
+    bool killed = false;
+
+    sim_init(&s, 1);
+    tg_judge_trigger(&s.j);
+    for (int i = 1; i <= 240 && !killed; i++) { /* 1분 */
+        d = sim_tick_late(&s, 50, i % 2 == 0 ? 500 : 0);
+        killed = d.kind == TG_J_KILL;
+    }
+    TG_CHECK(killed);
+}
+
+/*
+ * 이슈 #7의 로그 재현: 시간당 상한에 걸린 채 틱이 1 ms씩 번갈아 늦다. 상황이 그대로이므로 건너뜀은
+ * hourly_limit 한 번만 알려야 한다. no_candidate와 번갈아 나오면 안 된다.
+ */
+static void test_jitter_does_not_flap_skip_reason(void)
+{
+    struct sim s;
+    struct tg_decision d;
+    uint32_t hourly = 0;
+    uint32_t other = 0;
+
+    sim_init(&s, 1);
+    for (uint32_t i = 0; i < s.cfg.max_kills_per_hour; i++)
+        tg_policy_record_kill(&s.pol, s.now - SEC(s.cfg.cooldown_sec + 60));
+    tg_judge_trigger(&s.j);
+    for (int i = 1; i <= 120; i++) {
+        d = sim_tick_late(&s, 50, i % 2 == 0 ? 1000000 : 0);
+        TG_CHECK(d.kind != TG_J_KILL);
+        if (d.kind == TG_J_SKIP && d.reason == TG_R_HOURLY_LIMIT)
+            hourly++;
+        else if (d.kind == TG_J_SKIP)
+            other++;
+    }
+    TG_CHECK_EQ_U64(hourly, 1);
+    TG_CHECK_EQ_U64(other, 0);
+}
+
 static void test_io_path_kills_when_memory_is_low(void)
 {
     struct sim s;
@@ -945,6 +1041,10 @@ int main(void)
     TG_RUN(test_recreated_cgroup_restarts_window);
     TG_RUN(test_candidate_disappears);
     TG_RUN(test_irregular_interval);
+    TG_RUN(test_jitter_keeps_candidate_ready);
+    TG_RUN(test_jitter_keeps_system_window_full);
+    TG_RUN(test_submicro_jitter_does_not_block_forever);
+    TG_RUN(test_jitter_does_not_flap_skip_reason);
     TG_RUN(test_io_path_kills_when_memory_is_low);
     TG_RUN(test_memory_path_is_preferred);
     TG_RUN(test_io_path_needs_lower_availability);

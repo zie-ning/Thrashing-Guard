@@ -10,6 +10,13 @@
 /* 관찰 중 시스템 평균이 X의 이 비율 미만이면 관찰을 끝낸다 (근거 없는 임시 상수) */
 #define CALM_DIVISOR 2
 
+/*
+ * 윈도가 찼는지 볼 때 샘플 간격의 1/이 값만큼 모자란 것은 찬 것으로 본다. 정상 주기에서 윈도는
+ * 정확히 span이라 여유가 없어, 틱이 1 ms만 흔들려도 덜 찬 것으로 보여 판단을 거르게 된다.
+ * 한 칸보다 작아야 샘플이 하나 모자란 윈도를 찬 것으로 보지 않는다.
+ */
+#define WINDOW_SLACK_DIVISOR 2
+
 static uint32_t sat32(uint64_t v)
 {
     return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
@@ -260,7 +267,8 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
         }
         if (first_in == sl->mem.filled)
             return;
-        st->ready = (newest_ns - sl->mem.ns[(oldest + first_in) % cap]) + j->interval_ns >= span_ns;
+        st->ready = (newest_ns - sl->mem.ns[(oldest + first_in) % cap]) + j->interval_ns +
+                        j->interval_ns / WINDOW_SLACK_DIVISOR >= span_ns;
         /*
          * 유예 중인 후보는 윈도가 덜 찼어도 쌓인 만큼으로 지표를 낸다. 종료하지 않고 "기다릴지"를
          * 정하는 데만 쓰기 때문이다. 빼면 방금 커진 원인 대신 다른 후보가 종료될 수 있다.
@@ -409,7 +417,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         fill_stat(j, sl, c, s, &j->stat[i]);
     }
 
-    if (j->sys_dt.sum < j->span_us)
+    if (j->sys_dt.sum + j->interval_ns / 1000 / WINDOW_SLACK_DIVISOR < j->span_us)
         return d; /* 윈도가 대표하는 시간을 채우기 전에는 결정하지 않는다 */
 
     {
