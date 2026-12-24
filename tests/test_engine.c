@@ -20,6 +20,7 @@
 #include "engine.h"
 #include "loop.h"
 #include "mono.h"
+#include "protect.h"
 #include "tg_test.h"
 
 #define MIB(x) ((uint64_t)(x) << 20)
@@ -117,7 +118,7 @@ static void mk_cg(const char *name, uint64_t bytes)
     write_file(p, "");
     cg_path(p, sizeof(p), name, "cgroup.kill");
     write_file(p, "");
-    cg_path(p, sizeof(p), name, "cgroup.procs"); /* 프로세스가 없다. 없으면 보호 여부를 알 수 없어 후보에서 빠진다 */
+    cg_path(p, sizeof(p), name, "cgroup.procs"); /* 프로세스가 없다. 없으면 보호 여부를 알 수 없어 통째로 종료하지 않는다 */
     write_file(p, "");
     cg_path(p, sizeof(p), name, "memory.current");
     snprintf(v, sizeof(v), "%llu\n", (unsigned long long)bytes);
@@ -193,7 +194,7 @@ static void env_up_with(bool dry_run)
     TG_CHECK(tg_log_open(&lg, &o) == 0);
     TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 60000) == 0);
     TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, use_io ? io_path : NULL, mem_path) == 0);
-    now_ns = tg_now_ns(); /* 후보 표의 갱신 시각(실제 단조 시계)과 같은 시계를 쓴다 */
+    now_ns = tg_now_ns(); /* 후보의 발견 시각(실제 단조 시계)과 같은 시계를 쓴다 */
     env_up = true;
 }
 
@@ -338,6 +339,7 @@ static void test_sample_collect(void)
     const struct tg_targets *t;
 
     env_up_with(true);
+    trigger(); /* 스캔을 한 번 돌려 표를 채운다 */
     TG_CHECK(tg_reader_open(&r, psi_path, NULL, mem_path) == 0);
     t = tg_scanner_acquire(&sc);
     TG_CHECK(tg_sample_collect(&r, t, 5, &sb) == 0);
@@ -556,22 +558,15 @@ static void test_size_threshold_follows_mem_total(void)
     env_down();
 }
 
-static void restart_scanner(void)
-{
-    tg_scanner_stop(&sc);
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 60000) == 0);
-}
-
 static void test_unknown_protection_excludes_candidate(void)
 {
     char p[256];
 
     env_up_with(false);
-    /* A는 가장 크지만 cgroup.procs를 읽을 수 없어 보호 여부를 모른다. 모르면 보호된 것으로 본다 */
+    /* A는 가장 크지만 cgroup.procs를 담을 때도 종료 직전에도 읽을 수 없다. 믿을 결과가 없으면 종료하지 않는다 */
     cg_path(p, sizeof(p), "A", "cgroup.procs");
     TG_CHECK(unlink(p) == 0);
     set_current("B", MIB(300));
-    restart_scanner();
 
     trigger();
     ticks(5, FULL60_US);
@@ -590,17 +585,32 @@ static void test_unknown_protection_excludes_candidate(void)
     TG_CHECK(strstr(logbuf, "protected=1") != NULL);
 }
 
-static void test_stale_targets_block_kill(void)
+/*
+ * 담을 때는 보호가 아니었는데 종료 직전에는 확인하지 못한다. 담을 때의 결과를 믿고 종료한다.
+ * 건너뛰면 매번 확인에 실패하는 서버에서 영영 종료하지 못한다.
+ */
+static void test_recheck_failure_trusts_admission(void)
 {
-    env_up_with(false);
-    /* 후보 표를 마지막으로 계산한 지 30초가 지났다(스캔 스레드가 막힌 상황). 보호 상태를 믿을 수 없다 */
-    now_ns += 30ull * 1000000000ull;
-    trigger();
-    ticks(5, FULL60_US);
-    TG_CHECK_EQ_U64(eng.st.kills, 0);
-    TG_CHECK_EQ_U64(eng.st.skips, 1);
-    env_down();
-    TG_CHECK(strstr(logbuf, "judge skip reason=targets_stale") != NULL);
+    for (int timeout = 0; timeout < 2; timeout++) {
+        char p[256];
+        char a[8];
+
+        env_up_with(false);
+        trigger();
+        if (timeout) {
+            cg_path(p, sizeof(p), "A", "cgroup.procs");
+            write_file(p, "1\n"); /* 프로세스를 보기 전에 예산이 끝난다 */
+            eng.pick_budget_ns = 0;
+        } else {
+            cg_path(p, sizeof(p), "A", "cgroup.procs");
+            TG_CHECK(unlink(p) == 0);
+        }
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.kills, 1);
+        read_kill("A", a, sizeof(a));
+        TG_CHECK(strcmp(a, "1") == 0);
+        env_down();
+    }
 }
 
 static void test_kill_waits_for_this_watch_scan(void)
@@ -608,7 +618,10 @@ static void test_kill_waits_for_this_watch_scan(void)
     char moved[256];
 
     env_up_with(false);
-    /* 표는 방금 계산해 10초 기준으로는 새것이지만, 이번 관찰의 스캔은 끝나지 못한다(폴더를 옮겨 실패시킨다) */
+    trigger();
+    ticks(5, 0); /* 첫 관찰은 진정으로 끝난다. 표는 남는다 */
+    TG_CHECK(!tg_engine_watching(&eng));
+    /* 지난 관찰의 표가 있어도, 이번 관찰의 스캔이 끝나지 못하면 종료하지 않는다(폴더를 옮겨 실패시킨다) */
     snprintf(moved, sizeof(moved), "%s/cg-moved", root);
     TG_CHECK(rename(parent, moved) == 0);
     tg_engine_trigger(&eng, now_ns);
@@ -882,37 +895,46 @@ static void test_process_no_escalate_unknown_instance(void)
 }
 
 /*
- * 판단표(실제 /proc 기준)는 보호가 아니라고 했지만, 하나를 고를 때 그 cgroup에서 보호 프로세스(-1000)를
- * 봤다면 확인 구간 뒤에도 통째로 확대하지 않는다.
+ * 담을 때(실제 /proc 기준)는 보호가 아니라고 했지만, 하나를 고를 때 그 cgroup에서 보호 프로세스(-1000)를
+ * 봤다면 확인 구간 뒤에도 통째로 확대하지 않는다. 확대 직전의 재확인이 시간 예산을 넘겨 끝나지 않아도,
+ * 담을 때의 결과보다 최근에 본 것이 우선한다.
  */
 static void test_process_no_escalate_after_protected_seen(void)
 {
-    pid_t main_pid = spawn_sleeper();
-    pid_t big = spawn_sleeper();
-    char a[8];
-    char p[256];
-    int status = 0;
+    for (int timeout = 0; timeout < 2; timeout++) {
+        pid_t main_pid = spawn_sleeper();
+        pid_t big = spawn_sleeper();
+        const struct tg_target *tgt;
+        char a[8];
+        char p[256];
+        int status = 0;
 
-    env_up_with(false);
-    setup_workers(main_pid, big, 300000, 0, 0);
-    snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
-    write_file(p, "-1000\n");
-    trigger();
-    ticks(5, FULL60_US);
-    TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
-    TG_CHECK(wait_exit(big, &status));
-    forget(big);
-    TG_CHECK(eng.confirm.active);
-    TG_CHECK(eng.confirm.saw_protected);
+        env_up_with(false);
+        setup_workers(main_pid, big, 300000, 0, 0);
+        snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
+        write_file(p, "-1000\n");
+        trigger();
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.proc_kills, 1);
+        TG_CHECK(wait_exit(big, &status));
+        forget(big);
+        TG_CHECK(eng.confirm.active);
+        TG_CHECK(eng.confirm.saw_protected);
+        tgt = tg_targets_find(tg_scanner_acquire(&sc), "A");
+        TG_CHECK(tgt != NULL && tgt->protect == TG_PROTECT_NO);
+        tg_scanner_release(&sc);
+        if (timeout)
+            eng.pick_budget_ns = 0; /* 재확인이 보호 프로세스를 보기 전에 예산이 끝난다 */
 
-    ticks(5, FULL60_US);
-    TG_CHECK_EQ_U64(eng.st.escalations, 0);
-    read_kill("A", a, sizeof(a));
-    TG_CHECK(strcmp(a, "") == 0); /* 보호 프로세스가 든 cgroup은 통째로 죽이지 않았다 */
-    TG_CHECK(alive(main_pid));
-    env_down();
-    TG_CHECK(strstr(logbuf, "reason=single_only cand=A why=escalate") != NULL);
-    reap(main_pid);
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.escalations, 0);
+        read_kill("A", a, sizeof(a));
+        TG_CHECK(strcmp(a, "") == 0); /* 보호 프로세스가 든 cgroup은 통째로 죽이지 않았다 */
+        TG_CHECK(alive(main_pid));
+        env_down();
+        TG_CHECK(strstr(logbuf, "reason=single_only cand=A why=escalate") != NULL);
+        reap(main_pid);
+    }
 }
 
 /*
@@ -926,6 +948,7 @@ static void test_process_holds_for_grace_candidate(void)
     char k[8];
     char p[256];
     char *first;
+    struct tg_targets *cur;
 
     env_up_with(false);
     set_current("B", MIB(200));
@@ -935,12 +958,12 @@ static void test_process_holds_for_grace_candidate(void)
     snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)big);
     write_file(p, "-1000\n");
     eng.judge.grace_sec = 30;
-    for (uint32_t i = 0; i < sc.tbl[0].n; i++) {
-        if (strcmp(sc.tbl[0].t[i].name, "A") == 0)
-            sc.tbl[0].t[i].first_seen_ns = 0; /* A만 유예가 없다. 스캔 스레드는 관찰 전이라 쉬고 있다 */
-    }
-
     trigger();
+    cur = &sc.tbl[atomic_load(&sc.current)];
+    for (uint32_t i = 0; i < cur->n; i++) {
+        if (strcmp(cur->t[i].name, "A") == 0)
+            cur->t[i].first_seen_ns = 0; /* A만 유예가 없다. 스캔 간격이 1분이라 스캔 스레드는 쉬고 있다 */
+    }
     ticks(12, FULL60_US);
     TG_CHECK(tg_engine_watching(&eng));
     TG_CHECK_EQ_U64(eng.st.kills, 0);
@@ -1103,6 +1126,81 @@ static void test_scope_cgroup(void)
     reap(main_pid);
 }
 
+/* 표에서 name의, 담을 때 확인한 보호 상태를 바꾼다. 스캔 간격이 1분이라 스캔 스레드는 쉬고 있다 */
+static void set_admitted(const char *name, uint8_t state)
+{
+    struct tg_targets *t = &sc.tbl[atomic_load(&sc.current)];
+
+    for (uint32_t i = 0; i < t->n; i++) {
+        if (strcmp(t->t[i].name, name) == 0)
+            t->t[i].protect = state;
+    }
+}
+
+/*
+ * 프로세스를 훑지 않고 통째로 종료하는 두 경로(kill_scope=cgroup, memory.oom.group=1)도 종료 직전에
+ * 확인한다. 직전 결과가 담을 때의 결과보다 우선한다.
+ */
+static void test_whole_kill_is_rechecked(void)
+{
+    for (int variant = 0; variant < 4; variant++) {
+        bool by_scope = variant < 2;
+        bool now_protected = variant % 2 == 0;
+        pid_t main_pid = spawn_sleeper();
+        pid_t big = spawn_sleeper();
+        char p[256];
+        char a[8];
+
+        scope_cfg = by_scope ? TG_SCOPE_CGROUP : TG_SCOPE_PROCESS;
+        env_up_with(false);
+        setup_workers(main_pid, big, 300000, 0, 0);
+        if (!by_scope) {
+            cg_path(p, sizeof(p), "A", "memory.oom.group");
+            write_file(p, "1\n");
+        }
+        if (now_protected) {
+            snprintf(p, sizeof(p), "%s/%ld/oom_score_adj", fake_proc, (long)main_pid);
+            write_file(p, "-1000\n");
+        }
+        trigger();
+        /* 담을 때의 결과는 직전 결과와 반대로 둔다 */
+        set_admitted("A", now_protected ? TG_PROTECT_NO : TG_PROTECT_YES);
+        ticks(5, FULL60_US);
+        TG_CHECK_EQ_U64(eng.st.kills, now_protected ? 0 : 1);
+        read_kill("A", a, sizeof(a));
+        TG_CHECK(strcmp(a, now_protected ? "" : "1") == 0);
+        env_down();
+        TG_CHECK(strstr(logbuf, by_scope ? "why=scope_cgroup" : "why=oom_group") != NULL);
+        TG_CHECK((strstr(logbuf, "reason=single_only cand=A") != NULL) == now_protected);
+        reap(big);
+        reap(main_pid);
+    }
+    scope_cfg = TG_SCOPE_PROCESS;
+}
+
+/* 원인 프로세스를 고르다 시간을 넘기면 담을 때의 결과로 통째 종료를 정한다 */
+static void test_pick_timeout_uses_admission(void)
+{
+    for (int prot = 0; prot < 2; prot++) {
+        pid_t main_pid = spawn_sleeper();
+        pid_t big = spawn_sleeper();
+        char a[8];
+
+        env_up_with(false);
+        setup_workers(main_pid, big, 300000, 0, 0);
+        eng.pick_budget_ns = 0;
+        trigger();
+        set_admitted("A", prot ? TG_PROTECT_YES : TG_PROTECT_NO);
+        ticks(5, FULL60_US);
+        read_kill("A", a, sizeof(a));
+        TG_CHECK(strcmp(a, prot ? "" : "1") == 0);
+        env_down();
+        TG_CHECK(strstr(logbuf, "why=timeout") != NULL);
+        reap(big);
+        reap(main_pid);
+    }
+}
+
 int main(void)
 {
     /* 어떤 스레드(로그, 스캔)보다 먼저 신호를 막는다. 데몬 시작 순서와 같다 */
@@ -1135,7 +1233,7 @@ int main(void)
     TG_RUN(test_targets_full_is_reported);
     TG_RUN(test_size_threshold_follows_mem_total);
     TG_RUN(test_unknown_protection_excludes_candidate);
-    TG_RUN(test_stale_targets_block_kill);
+    TG_RUN(test_recheck_failure_trusts_admission);
     TG_RUN(test_kill_waits_for_this_watch_scan);
     TG_RUN(test_late_tick);
     TG_RUN(test_sample_error);
@@ -1150,6 +1248,8 @@ int main(void)
     TG_RUN(test_process_not_dominant_kills_whole);
     TG_RUN(test_process_dry_run);
     TG_RUN(test_scope_cgroup);
+    TG_RUN(test_whole_kill_is_rechecked);
+    TG_RUN(test_pick_timeout_uses_admission);
 
     {
         char cmd[128];

@@ -17,9 +17,6 @@
 
 #define TG_READER_BUF 8192
 
-/* 후보 표를 마지막으로 계산한 지 이보다 오래되면 종료하지 않는다 (임시) */
-#define TG_TARGETS_STALE_NS (10ull * 1000000000ull)
-
 struct tg_reader {
     int psi_fd;
     int io_fd; /* 없으면 -1. io 경로를 끄거나 열지 못했을 때 */
@@ -46,7 +43,7 @@ struct tg_sample_buf {
  * 후보의 이름 포인터는 t의 항목을 가리키므로 t를 놓기 전까지만 유효하다.
  * 시스템 값(PSI, meminfo)을 읽지 못하면 음수 errno를 돌려주고 판단에 쓸 수 없다.
  * 후보 하나를 읽지 못하면(cgroup이 사라짐 등) 그 후보만 뺀다. 보호 여부(is_protected)는
- * 아직 채우지 않는다(false).
+ * 표에 담을 때 확인한 값이다.
  */
 int tg_sample_collect(struct tg_reader *r, const struct tg_targets *t, uint64_t now_ns,
                       struct tg_sample_buf *out);

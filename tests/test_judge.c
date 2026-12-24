@@ -432,68 +432,38 @@ static void test_no_culprit_then_found(void)
     TG_CHECK_EQ_U64(s.ticks, 42);
 }
 
-/* sim_init 뒤 종료 단위를 바꾼다 */
-static void sim_scope(struct sim *s, enum tg_kill_scope scope)
+/*
+ * 보호 여부는 순위에 쓰지 않는다(종료 직전에 엔진이 확인한다). 종료할 수 없는 후보를 빼고 다음 후보를
+ * 차례로 고를 수 있다. 종료 단위와 무관하다.
+ */
+static void test_protected_is_still_ranked(void)
 {
-    s->cfg.kill_scope = scope;
-    tg_judge_init(&s->j, &s->cfg);
-}
+    static const enum tg_kill_scope scopes[] = {TG_SCOPE_PROCESS, TG_SCOPE_CGROUP};
 
-static void test_protected_excluded(void)
-{
-    struct sim s;
-    struct tg_decision d;
+    for (size_t k = 0; k < sizeof(scopes) / sizeof(scopes[0]); k++) {
+        struct sim s;
+        struct tg_decision d;
 
-    /* kill_scope=cgroup: 보호된 A가 더 크지만 B를 고른다 */
-    sim_init(&s, 2);
-    sim_scope(&s, TG_SCOPE_CGROUP);
-    s.mem[0] = MIB(600);
-    s.mem[1] = MIB(300);
-    s.prot[0] = true;
-    tg_judge_trigger(&s.j);
-    d = run_until(&s, 100, 60);
-    TG_CHECK(d.kind == TG_J_KILL);
-    TG_CHECK(d.cand_index == 1);
-    TG_CHECK(!d.cand_single_only);
+        sim_init(&s, 3);
+        s.cfg.kill_scope = scopes[k];
+        tg_judge_init(&s.j, &s.cfg);
+        s.mem[0] = MIB(600);
+        s.mem[1] = MIB(300);
+        s.mem[2] = MIB(200);
+        s.prot[0] = true;
+        tg_judge_trigger(&s.j);
+        d = run_until(&s, 100, 60);
+        TG_CHECK(d.kind == TG_J_KILL);
+        TG_CHECK(d.cand_index == 0);
 
-    /* 후보가 모두 보호되면 아무도 종료하지 않는다 */
-    sim_init(&s, 2);
-    sim_scope(&s, TG_SCOPE_CGROUP);
-    s.prot[0] = true;
-    s.prot[1] = true;
-    tg_judge_trigger(&s.j);
-    d = run_until(&s, 100, 60);
-    TG_CHECK(d.kind == TG_J_SKIP);
-    TG_CHECK(d.reason == TG_R_NO_CANDIDATE);
-    d = run_until(&s, 100, 60);
-    TG_CHECK(d.kind == TG_J_WATCHING);
-}
-
-/* kill_scope=process: 보호된 후보도 고르되 "하나만" 표시를 붙이고, 다음 후보를 차례로 고를 수 있다 */
-static void test_protected_single_only(void)
-{
-    struct sim s;
-    struct tg_decision d;
-
-    sim_init(&s, 3);
-    s.mem[0] = MIB(600);
-    s.mem[1] = MIB(300);
-    s.mem[2] = MIB(200);
-    s.prot[0] = true;
-    tg_judge_trigger(&s.j);
-    d = run_until(&s, 100, 60);
-    TG_CHECK(d.kind == TG_J_KILL);
-    TG_CHECK(d.cand_index == 0);
-    TG_CHECK(d.cand_single_only);
-
-    /* A를 처리하지 못하면 B, 그다음 C, 그다음은 없다 */
-    TG_CHECK(tg_judge_next(&s.j, 1u << 0, &d) == 1);
-    TG_CHECK(d.cand_index == 1);
-    TG_CHECK(!d.cand_single_only);
-    TG_CHECK_EQ_U64(d.cand_max_bytes, MIB(300));
-    TG_CHECK(tg_judge_next(&s.j, (1u << 0) | (1u << 1), &d) == 2);
-    TG_CHECK(tg_judge_next(&s.j, 7u, &d) == -1);
-    TG_CHECK(d.cand_index == 2); /* 찾지 못하면 d를 바꾸지 않는다 */
+        /* A를 처리하지 못하면 B, 그다음 C, 그다음은 없다 */
+        TG_CHECK(tg_judge_next(&s.j, 1u << 0, &d) == 1);
+        TG_CHECK(d.cand_index == 1);
+        TG_CHECK_EQ_U64(d.cand_max_bytes, MIB(300));
+        TG_CHECK(tg_judge_next(&s.j, (1u << 0) | (1u << 1), &d) == 2);
+        TG_CHECK(tg_judge_next(&s.j, 7u, &d) == -1);
+        TG_CHECK(d.cand_index == 2); /* 찾지 못하면 d를 바꾸지 않는다 */
+    }
 }
 
 static void test_grace_excludes_candidate(void)
@@ -962,8 +932,7 @@ int main(void)
     TG_RUN(test_huge_memory_not_saturated);
     TG_RUN(test_long_gap_discards_window);
     TG_RUN(test_no_culprit_then_found);
-    TG_RUN(test_protected_excluded);
-    TG_RUN(test_protected_single_only);
+    TG_RUN(test_protected_is_still_ranked);
     TG_RUN(test_grace_excludes_candidate);
     TG_RUN(test_grace_top_holds_others);
     TG_RUN(test_late_entrant_holds_before_window_full);

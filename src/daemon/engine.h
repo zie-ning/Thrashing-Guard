@@ -37,7 +37,7 @@ struct tg_engine_stats {
     uint64_t kill_errors;  /* 종료 실행에 실패한 횟수 */
     uint64_t proc_kills;   /* 그중 프로세스 하나만 종료한 횟수(dry-run 포함) */
     uint64_t escalations;  /* 하나만 종료한 뒤 같은 cgroup을 통째로 확대한 횟수(dry-run 포함) */
-    uint64_t max_pick_ns;  /* 프로세스 정보를 읽는 데 걸린 최대 시간 */
+    uint64_t max_pick_ns;  /* 종료 직전에 프로세스 정보(보호 확인 포함)를 읽는 데 걸린 최대 시간 */
     uint64_t sample_errors;
     uint64_t late_ticks;   /* 예정보다 1틱 이상 늦은 횟수 */
     uint64_t max_delay_ns; /* 예정 시각보다 늦은 최대 시간 */
@@ -54,7 +54,7 @@ struct tg_engine {
     int parent_fd; /* target_parent 디렉터리. 종료 실행의 기준 */
     int proc_fd;   /* /proc. -1이면 프로세스 단위 종료를 쓸 수 없다(통째 종료만) */
     char cg_parent[TG_CFG_PATH_CAP]; /* target_parent의 cgroup 루트 기준 경로. 루트면 빈 문자열 */
-    uint64_t pick_budget_ns;         /* 프로세스 정보 읽기 시간 예산 */
+    uint64_t pick_budget_ns;         /* 종료 직전 프로세스 정보 읽기와 보호 확인의 시간 예산 */
 
     /* 하나만 종료한 뒤의 확인 구간 */
     struct {
@@ -63,7 +63,7 @@ struct tg_engine {
         uint64_t kill_ns;              /* 종료 시각. 확인이 끝나면 이 시각으로 정책에 1회 기록한다 */
         uint64_t until_ns;             /* 이때까지 결론이 안 나면 확인을 끝낸다 */
         bool have_id;                  /* 아래 신원을 읽었다 */
-        bool saw_protected;            /* 하나를 고를 때 그 cgroup에서 보호 프로세스를 봤다. 그러면 확대하지 않는다 */
+        bool saw_protected;            /* 하나를 고를 때 그 cgroup에서 보호 프로세스를 봤다. 확대 직전 확인을 끝내지 못하면 확대하지 않는다 */
         uint64_t dev, ino;             /* 종료한 cgroup의 memory.current. 같은 이름의 새 cgroup과 구별한다 */
     } confirm;
 

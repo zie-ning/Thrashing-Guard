@@ -17,6 +17,7 @@ Thrash Guard의 문서 색인이다. 처음 읽는다면 **plan, design, validat
 | [design/victim-selection.md](design/victim-selection.md) | 희생자 선택: 왜 압력이 아니라 사용량인가, 규칙, 예시, 대안, 한계 |
 | [design/protection.md](design/protection.md) | 보호 설계: 필수 프로세스 보호, 데몬 자기 보호, 후보 스캔 구조 |
 | [design/candidate-table.md](design/candidate-table.md) | 후보 표에 큰 후보만 담기: 32칸 초과 문제, 규칙, 유예, 감수하는 것 |
+| [design/scan-on-pressure.md](design/scan-on-pressure.md) | 압박 신호 뒤에만 후보 찾기: 스캔 시점, 보호 확인 두 번, 종료 직전 확인을 끝내지 못했을 때 |
 | [design/log-ringbuffer.md](design/log-ringbuffer.md) | 로그 링버퍼와 기록 스레드 |
 | [design/process-kill.md](design/process-kill.md) | 프로세스 단위 종료(구현, VM 검증 완료): 피해 범위 실측, 조건, 지표, 종료 방법, 보호 규칙 변화 |
 
@@ -27,6 +28,7 @@ Thrash Guard의 문서 색인이다. 처음 읽는다면 **plan, design, validat
 | [validation/overview.md](validation/overview.md) | 효과 검증 설계: 구성 요소, 조건, 합격 기준, 위험 |
 | [validation/measurement.md](validation/measurement.md) | 측정 정의와 규칙 |
 | [validation/mlock-control.md](validation/mlock-control.md) | 데몬 `mlockall` 대조군 실험 계획(이슈 #6) |
+| [validation/scan-latency.md](validation/scan-latency.md) | cgroup 수에 따른 스캔 시간 측정과 결과 |
 
 ## 환경과 기록
 

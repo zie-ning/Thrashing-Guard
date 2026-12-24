@@ -13,7 +13,9 @@
 #include <unistd.h>
 
 #include "killer.h"
+#include "mono.h"
 #include "procpick.h"
+#include "protect.h"
 
 #define LATE_FACTOR 2 /* 예정보다 틱 간격의 이 배수 이상 늦으면 경고한다 (임시 기준) */
 /* 확인 구간: 새 윈도가 찰 시간(sustain_sec)에 이만큼 더 기다려도 결론이 안 나면 끝낸다 (임시) */
@@ -167,7 +169,7 @@ static void log_kill(struct tg_engine *e, const struct tg_decision *d, const cha
     tg_log_end(e->log, &b);
 }
 
-/* 보호 프로세스가 섞인 후보를 하나만 종료할 수 없어 건너뛴다 */
+/* 하나만 종료할 수 없는데, 보호 프로세스 때문에(또는 확인하지 못해) 통째로도 종료할 수 없어 건너뛴다 */
 static void log_single_only_skip(struct tg_engine *e, const char *name, const char *why,
                                  const struct tg_pick *pk)
 {
@@ -268,6 +270,57 @@ static bool confirm_same(const struct tg_engine *e, const char *name, const stru
     return (uint64_t)st.st_dev == e->confirm.dev && (uint64_t)st.st_ino == e->confirm.ino;
 }
 
+/* ---------- 종료 직전 보호 확인 ---------- */
+
+/* 직전 확인을 끝내지 못했을 때 대신 쓰는, 표에 담을 때의 결과 */
+static bool admitted_unprotected(const struct tg_target *tgt)
+{
+    return tgt != NULL && tgt->protect == TG_PROTECT_NO;
+}
+
+static void note_read_time(struct tg_engine *e, uint64_t ns)
+{
+    if (ns > e->st.max_pick_ns)
+        e->st.max_pick_ns = ns;
+}
+
+/*
+ * 프로세스를 아직 훑지 않은 cgroup을 통째로 종료해도 되는지 지금 확인한다. 시간 예산을 넘기거나 읽지
+ * 못했으면 담을 때의 결과를 믿는다. 건너뛰기로 하면 매번 예산을 넘기는 서버에서 영영 종료하지 못한다.
+ * saw_protected는 조금 전 하나를 종료할 때 보호 프로세스를 봤다는 뜻이다. 담을 때의 결과보다 최근이다.
+ */
+static bool whole_ok_now(struct tg_engine *e, const char *name, const struct tg_target *tgt, bool saw_protected)
+{
+    int proc_fd = e->proc_fd >= 0 ? e->proc_fd : e->scanner->proc_fd;
+    uint64_t start = tg_now_ns();
+    int r = tg_protect_check(proc_fd, e->parent_fd, name, start + e->pick_budget_ns);
+
+    note_read_time(e, tg_now_ns() - start);
+    if (r == TG_PROTECT_UNKNOWN)
+        return !saw_protected && admitted_unprotected(tgt);
+    return r == TG_PROTECT_NO;
+}
+
+/* 원인 프로세스를 고르며 훑은 결과(pk)로 통째 종료해도 되는지 정한다. 훑지 않았으면 지금 확인한다. */
+static bool whole_ok_after_pick(struct tg_engine *e, const char *name, const struct tg_target *tgt,
+                                const struct tg_pick *pk)
+{
+    if (pk->nprotected > 0)
+        return false;
+    switch (pk->verdict) {
+    case TG_PICK_OOM_GROUP: /* 프로세스를 훑기 전에 나온 판정이다 */
+        return whole_ok_now(e, name, tgt, false);
+    case TG_PICK_INCOMPLETE:
+    case TG_PICK_TIMEOUT:
+        return admitted_unprotected(tgt);
+    case TG_PICK_ONE:
+    case TG_PICK_MAIN:
+    case TG_PICK_NOT_DOMINANT:
+    case TG_PICK_NO_PROCESS:
+        break;
+    }
+    return true; /* 끝까지 훑었고 보호 프로세스가 없었다 */
+}
 
 /* 확인 중인 하나 종료를 기록했다고 치고 시간당 상한만 본다(쿨다운은 보지 않는다) */
 static bool over_hourly_with_confirm(const struct tg_engine *e, uint64_t now_ns)
@@ -333,12 +386,12 @@ enum try_result {
     TRY_WHOLE,     /* 통째로 종료했다. rc에 결과 */
     TRY_ONE,       /* 하나만 종료했다(dry-run 포함). 확인 구간을 연다 */
     TRY_ESCALATED, /* 확인 구간 중 같은 cgroup을 통째로 종료했다. rc에 결과 */
-    TRY_SKIP,      /* 처리할 수 없다(보호 프로세스가 섞여 하나만 가능한데 안 됨). 다음 후보로 */
+    TRY_SKIP,      /* 처리할 수 없다(보호 때문에 통째로는 안 되고 하나만 종료하기도 안 됨). 다음 후보로 */
 };
 
 /*
  * 후보 하나를 처리한다. docs/design/process-kill.md 5절의 흐름이다.
- * 보호 프로세스가 섞인 후보(cand_single_only)는 통째로 갈 자리에서 대신 건너뛴다.
+ * 통째로 종료하기 직전에는 항상 보호 프로세스가 있는지 확인하고, 있으면 건너뛴다(scan-on-pressure.md 3절).
  */
 static enum try_result try_candidate(struct tg_engine *e, const struct tg_targets *t,
                                      const struct tg_decision *d, bool confirming, uint64_t now_ns,
@@ -346,7 +399,6 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
 {
     const char *name = e->sbuf.cand[d->cand_index].name;
     const struct tg_target *tgt = tg_targets_find(t, name);
-    bool single_only = d->cand_single_only;
     bool dry = e->cfg->dry_run;
     char cg[TG_CFG_PATH_CAP + TG_TARGET_NAME_CAP + 2];
     struct tg_pick pk;
@@ -357,7 +409,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
 
     /* ⑤ 하나를 죽여도 안 풀렸다: 같은 cgroup이면 쿨다운 없이 통째로 확대한다 */
     if (confirming && confirm_same(e, name, tgt)) {
-        if (single_only || e->confirm.saw_protected) {
+        if (!whole_ok_now(e, name, tgt, e->confirm.saw_protected)) {
             log_single_only_skip(e, name, "escalate", NULL);
             return TRY_SKIP;
         }
@@ -379,7 +431,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
         !cg_path_of(e, name, cg, sizeof(cg))) {
         const char *why = e->cfg->kill_scope != TG_SCOPE_PROCESS ? "scope_cgroup" : "no_proc";
 
-        if (single_only) {
+        if (!whole_ok_now(e, name, tgt, false)) {
             log_single_only_skip(e, name, why, NULL);
             return TRY_SKIP;
         }
@@ -390,11 +442,9 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     /* ①~④ */
     tg_pick_process(e->proc_fd, e->parent_fd, name, tgt != NULL ? tgt->current_fd : -1, cg,
                     e->pick_budget_ns, &pk);
-    if (pk.elapsed_ns > e->st.max_pick_ns)
-        e->st.max_pick_ns = pk.elapsed_ns;
+    note_read_time(e, pk.elapsed_ns);
     if (pk.verdict != TG_PICK_ONE) {
-        /* 판단 표는 보호가 아니라고 했어도 방금 보호 프로세스를 봤다면 통째로 죽이지 않는다 */
-        if (single_only || pk.nprotected > 0) {
+        if (!whole_ok_after_pick(e, name, tgt, &pk)) {
             log_single_only_skip(e, name, tg_pick_verdict_name(pk.verdict), &pk);
             return TRY_SKIP;
         }
@@ -420,7 +470,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
 
     /* 그 밖의 실패(권한 등): 하나만 죽이기가 불가능하다 */
     e->st.kill_errors++;
-    if (single_only || pk.nprotected > 0)
+    if (!whole_ok_after_pick(e, name, tgt, &pk))
         return TRY_SKIP;
     *rc = kill_whole(e, t, d, name, "process_kill_failed", &pk);
     return TRY_WHOLE;
@@ -505,7 +555,7 @@ void tg_engine_trigger(struct tg_engine *e, uint64_t now_ns)
     e->skipped_warned = false;
     e->holding = false;
     e->deadline_ns = now_ns; /* 첫 샘플을 바로 찍어 PSI 기준점을 잡는다 */
-    tg_scanner_watch(e->scanner, true); /* 후보 목록과 보호 설정을 바로 확인하게 한다 */
+    tg_scanner_watch(e->scanner, true); /* 후보를 바로 찾게 한다 */
     log_event(e, TG_LOG_INFO, "trigger watch start");
 }
 

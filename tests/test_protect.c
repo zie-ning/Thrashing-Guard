@@ -64,7 +64,7 @@ static int check(const char *name)
 {
     int pfd = open(proc_dir, O_RDONLY | O_DIRECTORY);
     int dfd = open(cg_dir, O_RDONLY | O_DIRECTORY);
-    int r = tg_protect_check(pfd, dfd, name);
+    int r = tg_protect_check(pfd, dfd, name, 0);
 
     close(pfd);
     close(dfd);
@@ -119,7 +119,7 @@ static void test_unreadable_is_unknown(void)
     TG_CHECK_EQ_U64(check("badval"), TG_PROTECT_UNKNOWN);
 
     TG_CHECK_EQ_U64(check("no_such_cgroup"), TG_PROTECT_UNKNOWN);
-    TG_CHECK_EQ_U64(tg_protect_check(-1, -1, "x"), TG_PROTECT_UNKNOWN);
+    TG_CHECK_EQ_U64(tg_protect_check(-1, -1, "x", 0), TG_PROTECT_UNKNOWN);
 }
 
 static void test_nested(void)
@@ -193,6 +193,22 @@ static void test_many_pids_across_chunks(void)
     free(text);
 }
 
+static void test_deadline(void)
+{
+    int pfd = open(proc_dir, O_RDONLY | O_DIRECTORY);
+    int dfd = open(cg_dir, O_RDONLY | O_DIRECTORY);
+
+    /* 이미 지난 기한이면 프로세스를 보지 못했으므로 모른다고 답한다. 빈 하위 cgroup만 있어도 같다 */
+    TG_CHECK_EQ_U64(tg_protect_check(pfd, dfd, "normal", 1), TG_PROTECT_UNKNOWN);
+    TG_CHECK_EQ_U64(tg_protect_check(pfd, dfd, "prot", 1), TG_PROTECT_UNKNOWN);
+    TG_CHECK_EQ_U64(tg_protect_check(pfd, dfd, "deep8", 1), TG_PROTECT_UNKNOWN);
+    /* 기한이 넉넉하면 제한이 없을 때와 같다 */
+    TG_CHECK_EQ_U64(tg_protect_check(pfd, dfd, "normal", UINT64_MAX), TG_PROTECT_NO);
+    TG_CHECK_EQ_U64(tg_protect_check(pfd, dfd, "prot", UINT64_MAX), TG_PROTECT_YES);
+    close(pfd);
+    close(dfd);
+}
+
 static void test_mark_targets(void)
 {
     struct tg_targets t;
@@ -202,18 +218,26 @@ static void test_mark_targets(void)
     snprintf(t.t[0].name, sizeof(t.t[0].name), "%s", "normal");
     snprintf(t.t[1].name, sizeof(t.t[1].name), "%s", "prot");
     snprintf(t.t[2].name, sizeof(t.t[2].name), "%s", "noprocs");
-    t.n = 3;
-    t.t[0].protect = 1; /* 이전 값이 남아 있어도 다시 계산한다 */
+    snprintf(t.t[3].name, sizeof(t.t[3].name), "%s", "prot");
+    t.n = 4;
+    for (int i = 0; i < 3; i++)
+        t.t[i].protect = TG_PROTECT_UNKNOWN;
+    t.t[3].protect = TG_PROTECT_NO; /* 이미 확인한 항목은 다시 보지 않는다 */
 
-    TG_CHECK(tg_targets_mark(&t, pfd, cg_dir, 12345) == 0);
+    /* 부모를 열지 못하면 표를 건드리지 않는다 */
+    TG_CHECK(tg_targets_mark(&t, pfd, "/nonexistent/tg_protect") == -ENOENT);
+    TG_CHECK_EQ_U64(t.t[0].protect, TG_PROTECT_UNKNOWN);
+
+    TG_CHECK(tg_targets_mark(&t, pfd, cg_dir) == 0);
     TG_CHECK_EQ_U64(t.t[0].protect, TG_PROTECT_NO);
     TG_CHECK_EQ_U64(t.t[1].protect, TG_PROTECT_YES);
     TG_CHECK_EQ_U64(t.t[2].protect, TG_PROTECT_UNKNOWN);
-    TG_CHECK_EQ_U64(t.scanned_ns, 12345);
+    TG_CHECK_EQ_U64(t.t[3].protect, TG_PROTECT_NO);
 
-    t.scanned_ns = 7;
-    TG_CHECK(tg_targets_mark(&t, pfd, "/nonexistent/tg_protect", 99) == -ENOENT);
-    TG_CHECK_EQ_U64(t.scanned_ns, 7); /* 실패하면 갱신 시각도 바꾸지 않는다 */
+    /* 읽지 못했던 항목은 다음번에 다시 확인한다 */
+    mk_cg("noprocs", "101\n");
+    TG_CHECK(tg_targets_mark(&t, pfd, cg_dir) == 0);
+    TG_CHECK_EQ_U64(t.t[2].protect, TG_PROTECT_YES);
     close(pfd);
 }
 
@@ -237,6 +261,7 @@ int main(void)
     TG_RUN(test_nested);
     TG_RUN(test_depth_limit);
     TG_RUN(test_many_pids_across_chunks);
+    TG_RUN(test_deadline);
     TG_RUN(test_mark_targets);
 
     snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
