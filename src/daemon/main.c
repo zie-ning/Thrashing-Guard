@@ -1,9 +1,9 @@
 /*
  * main.c - thrash-guard 데몬 진입점
  *
- * 시작 순서: 신호 막기(스레드 생성 전) -> 설정 -> 로그 시작 -> 자기 보호 -> 후보 스캔 시작
+ * 시작 순서: 신호 막기(스레드 생성 전) -> 설정 -> 로그 시작 -> 자기 보호 -> 스캔 스레드 시작
  *           -> 엔진 -> PSI 트리거 등록 -> 이벤트 루프.
- * 후보 탐색과 트리거 등록에 실패하면 시작을 거부한다(안전장치가 켜진 척하지 않기 위해).
+ * target_parent를 열지 못하거나 트리거 등록에 실패하면 시작을 거부한다(안전장치가 켜진 척하지 않기 위해).
  *
  * 이 파일은 초기화 단계라 stdio를 쓴다. 핵심 경로(이벤트 루프 이후)에서는 쓰지 않는다.
  */
@@ -25,7 +25,7 @@
 
 enum { EXIT_USAGE = 2, EXIT_CONFIG = 3, EXIT_RUNTIME = 4 };
 
-#define SCAN_INTERVAL_MS 1000 /* 관찰 중 후보를 다시 확인하는 주기이자 평소 스캔의 최소 간격 (임시) */
+#define SCAN_INTERVAL_MS 1000 /* 관찰 중 스캔이 끝난 뒤 다음 스캔까지의 간격 (임시) */
 #define STACK_PREFAULT_BYTES (64 * 1024)
 
 /* 구조체가 커서(수십 KiB) 정적으로 둔다. mlockall 대상에도 포함된다. */
@@ -182,10 +182,7 @@ static int run_daemon(const struct tg_config *cfg)
 
     rc = tg_scanner_start(&g_scanner, cfg->target_parent, cfg->target_match, min_bytes, SCAN_INTERVAL_MS);
     if (rc != 0) {
-        fprintf(stderr, "thrash-guard: 후보 탐색을 시작할 수 없다: %s: %s\n", cfg->target_parent,
-                strerror(-rc));
-        if (rc == -EMFILE || rc == -ENOSPC)
-            fputs("  inotify 한도(fs.inotify.max_user_instances, max_user_watches)가 찼을 수 있다.\n", stderr);
+        fprintf(stderr, "thrash-guard: 스캔 스레드를 시작할 수 없다: %s\n", strerror(-rc));
         goto fail_log;
     }
 
@@ -212,7 +209,8 @@ static int run_daemon(const struct tg_config *cfg)
     rc = tg_engine_init(&g_engine, cfg, &g_log, &g_scanner, "/proc/pressure/memory",
                         "/proc/pressure/io", "/proc/meminfo");
     if (rc != 0) {
-        fprintf(stderr, "thrash-guard: 엔진 초기화 실패: %s\n", strerror(-rc));
+        fprintf(stderr, "thrash-guard: 엔진 초기화 실패(target_parent=%s): %s\n", cfg->target_parent,
+                strerror(-rc));
         goto fail_scanner;
     }
 

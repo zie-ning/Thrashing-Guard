@@ -156,7 +156,6 @@ void tg_judge_init(struct tg_judge *j, const struct tg_config *cfg)
     j->min_size_pct = cfg->min_size_pct;
     j->min_growth_pct = cfg->min_growth_pct;
     j->grace_sec = cfg->startup_grace_sec;
-    j->allow_protected = cfg->kill_scope == TG_SCOPE_PROCESS;
     reset_watch(j);
 }
 
@@ -280,7 +279,7 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
 
     st->max_bytes = max_kib * 1024;
     st->growth_bytes = max_kib > first_kib ? (max_kib - first_kib) * 1024 : 0;
-    st->qualified = (st->ready || st->in_grace) && (!st->is_protected || j->allow_protected) &&
+    st->qualified = (st->ready || st->in_grace) &&
                     max_kib * 100 >= total_kib * j->min_size_pct && total_kib > 0;
     st->eligible = st->qualified && !st->in_grace;
     st->growing = st->growth_bytes / 1024 * 100 >= total_kib * j->min_growth_pct && total_kib > 0;
@@ -329,7 +328,6 @@ int32_t tg_judge_next(struct tg_judge *j, uint32_t exclude, struct tg_decision *
     d->cand_max_bytes = j->stat[best].max_bytes;
     d->cand_growth_bytes = j->stat[best].growth_bytes;
     d->cand_growing = j->stat[best].growing;
-    d->cand_single_only = j->stat[best].is_protected;
     return best;
 }
 
@@ -461,7 +459,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         d.path = path;
     }
 
-    /* 보호 상태가 낡았으면 종료하지 않는다. 그동안 보호 설정이 바뀌었을 수 있다. */
+    /* 이번 관찰의 스캔이 끝나기 전에는 후보 목록이 옛것이므로 종료하지 않는다. */
     if (s->targets_stale) {
         skip_once(j, &d, TG_R_STALE_TARGETS);
         return d;
@@ -471,7 +469,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
     for (uint32_t i = 0; i < nc; i++) {
         const struct tg_cand_stat *st = &j->stat[i];
 
-        if (st->ready && !st->in_grace && (!st->is_protected || j->allow_protected))
+        if (st->ready && !st->in_grace)
             ready_count++;
     }
     best = pick_best(j, nc, 0);
@@ -502,7 +500,6 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
     d.cand_max_bytes = j->stat[best].max_bytes;
     d.cand_growth_bytes = j->stat[best].growth_bytes;
     d.cand_growing = j->stat[best].growing;
-    d.cand_single_only = j->stat[best].is_protected;
     j->watching = false; /* 윈도는 stats 조회를 위해 남기고, 다음 trigger에서 비운다 */
     j->last_skip = TG_R_NONE;
     return d;

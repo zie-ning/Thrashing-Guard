@@ -65,7 +65,6 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep)
     }
     t->n = 0;
     t->skipped = 0;
-    t->scanned_ns = 0;
     t->watch_gen = 0;
 }
 
@@ -81,7 +80,6 @@ static int open_in_dir(int dfd, const char *name, size_t nlen, const char *file)
     return openat(dfd, path, O_RDONLY | O_CLOEXEC);
 }
 
-/* 1회차: 이미 표에 있던 항목만 옮긴다. 2회차: 새 항목만 더한다. */
 /* 이름으로 다시 찾은 cgroup의 memory.current가 표에 보관한 fd와 같은 파일인가 */
 static bool same_cgroup(int dfd, const char *name, size_t nlen, const struct tg_target *old)
 {
@@ -132,10 +130,10 @@ static int find_small(const struct tg_targets *next, const struct tg_targets *cu
     return found;
 }
 
+/* 폴더에서 찾은 이름 하나를 검사해, 아직 next에 없는 후보면 담는다. */
 static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int dfd,
-                      const char *name, size_t nlen, uint64_t now_ns, bool second)
+                      const char *name, size_t nlen, uint64_t now_ns)
 {
-    const struct tg_target *old;
     struct tg_target *e;
     uint64_t bytes = 0;
     int slot = -1;
@@ -148,24 +146,8 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
         return;
     if (!tg_match_name(next->match, name))
         return; /* 종료 후보로 삼을 이름이 아니다 */
-
-    old = tg_targets_find(cur, name);
-    if (old != NULL && !same_cgroup(dfd, name, nlen, old)) {
-        /* 같은 이름으로 다시 만들어진 cgroup이다. 옛 fd와 발견 시각을 버리고 새 항목으로 다룬다 */
-        old = NULL;
-    }
-    if (old != NULL) {
-        if (second)
-            return;
-        if (next->n >= TG_MAX_TARGETS) {
-            next->skipped++;
-            return;
-        }
-        next->t[next->n++] = *old;
-        return;
-    }
-    if (!second)
-        return;
+    if (tg_targets_find(next, name) != NULL)
+        return; /* 직전 표에서 옮겨 온 후보다 */
 
     sfd = open_in_dir(dfd, name, nlen, "memory.current");
     if (sfd < 0)
@@ -202,14 +184,11 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
 
 /* 디렉터리를 한 번 훑는다. */
 static int scan_pass(struct tg_targets *next, const struct tg_targets *cur, int dfd,
-                     uint64_t now_ns, bool second)
+                     uint64_t now_ns)
 {
     char buf[4096];
     int rc = 0;
     bool done = false;
-
-    if (lseek(dfd, 0, SEEK_SET) < 0)
-        return -errno;
 
     while (!done) {
         long n = syscall(SYS_getdents64, dfd, buf, sizeof(buf));
@@ -240,7 +219,7 @@ static int scan_pass(struct tg_targets *next, const struct tg_targets *cur, int 
             }
             add_entry(next, cur, dfd, buf + off + DIRENT_NAME_OFF,
                       strnlen(buf + off + DIRENT_NAME_OFF, (size_t)reclen - DIRENT_NAME_OFF),
-                      now_ns, second);
+                      now_ns);
             off += reclen;
         }
     }
@@ -248,8 +227,8 @@ static int scan_pass(struct tg_targets *next, const struct tg_targets *cur, int 
 }
 
 /*
- * 표가 가득 차도 기존 항목이 밀려나지 않도록 두 번 훑는다.
- * 1회차에 기존 항목을 먼저 옮기고, 2회차에 새 항목을 남는 자리에 더한다.
+ * 직전 표의 항목은 이름을 알고 있으므로 폴더를 훑지 않고 바로 확인해 먼저 옮긴다. 그래서 새 항목이
+ * 먼저 자리를 차지해 기존 항목이 밀려나는 일이 없다. 폴더는 새 항목을 찾느라 한 번만 훑는다.
  */
 int tg_targets_rebuild(struct tg_targets *next, const struct tg_targets *cur, const char *parent,
                        uint64_t now_ns)
@@ -263,9 +242,15 @@ int tg_targets_rebuild(struct tg_targets *next, const struct tg_targets *cur, co
     if (dfd < 0)
         return -errno;
 
-    rc = scan_pass(next, cur, dfd, now_ns, false);
-    if (rc == 0)
-        rc = scan_pass(next, cur, dfd, now_ns, true);
+    for (uint32_t i = 0; cur != NULL && i < cur->n; i++) {
+        const struct tg_target *old = &cur->t[i];
+
+        /* 사라졌거나 같은 이름으로 다시 만들어진 것은 옮기지 않는다. 후자는 아래에서 새 항목이 된다 */
+        if (same_cgroup(dfd, old->name, strlen(old->name), old))
+            next->t[next->n++] = *old;
+    }
+
+    rc = scan_pass(next, cur, dfd, now_ns);
     close(dfd);
 
     if (rc != 0)

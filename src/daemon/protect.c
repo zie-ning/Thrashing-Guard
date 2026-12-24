@@ -1,7 +1,7 @@
 /*
  * protect.c - 보호된 cgroup 판정 구현
  *
- * 스캔 스레드에서 도는 코드다. 힙 할당과 stdio를 쓰지 않는다.
+ * 스캔 스레드(표에 담을 때)와 메인 스레드(종료 직전)에서 도는 코드다. 힙 할당과 stdio를 쓰지 않는다.
  */
 #include "protect.h"
 
@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+#include "mono.h"
 
 /* linux_dirent64의 배치: d_ino(8) d_off(8) d_reclen(2) d_type(1) d_name[] */
 #define DIRENT_RECLEN_OFF 16
@@ -72,7 +74,7 @@ static bool parse_adj(const char *buf, size_t len, long *out)
 }
 
 /* 프로세스 하나의 oom_score_adj를 본다. 그 사이 사라졌으면 보호 대상이 아닌 것으로 본다. */
-static int check_pid(int proc_fd, uint64_t pid)
+static int check_pid(int proc_fd, uint64_t pid, uint64_t deadline_ns)
 {
     char path[48];
     char buf[24];
@@ -80,6 +82,8 @@ static int check_pid(int proc_fd, uint64_t pid)
     long adj;
     int fd;
 
+    if (deadline_ns != 0 && tg_now_ns() >= deadline_ns)
+        return TG_PROTECT_UNKNOWN; /* 시간 예산을 넘겼다 */
     if (proc_path(path, sizeof(path), pid) == 0)
         return TG_PROTECT_UNKNOWN;
     do {
@@ -102,7 +106,7 @@ static int check_pid(int proc_fd, uint64_t pid)
  * dfd 아래 cgroup.procs를 조각으로 읽으며 프로세스마다 확인한다. 목록을 모으지 않으므로
  * 프로세스 수에 상한이 없다.
  */
-static int check_procs(int proc_fd, int dfd)
+static int check_procs(int proc_fd, int dfd, uint64_t deadline_ns)
 {
     char buf[1024];
     uint64_t pid = 0;
@@ -138,7 +142,7 @@ static int check_procs(int proc_fd, int dfd)
                 }
             } else if (c == '\n') {
                 if (in_num) {
-                    int r = check_pid(proc_fd, pid);
+                    int r = check_pid(proc_fd, pid, deadline_ns);
 
                     if (r != TG_PROTECT_NO) {
                         close(fd);
@@ -154,13 +158,13 @@ static int check_procs(int proc_fd, int dfd)
         }
     }
     close(fd);
-    return in_num ? check_pid(proc_fd, pid) : TG_PROTECT_NO;
+    return in_num ? check_pid(proc_fd, pid, deadline_ns) : TG_PROTECT_NO;
 }
 
-static int check_dir(int proc_fd, int dfd, int depth)
+static int check_dir(int proc_fd, int dfd, int depth, uint64_t deadline_ns)
 {
     char buf[2048];
-    int r = check_procs(proc_fd, dfd);
+    int r = check_procs(proc_fd, dfd, deadline_ns);
 
     if (r != TG_PROTECT_NO)
         return r;
@@ -183,6 +187,8 @@ static int check_dir(int proc_fd, int dfd, int depth)
             const char *name;
             int sub;
 
+            if (deadline_ns != 0 && tg_now_ns() >= deadline_ns)
+                return TG_PROTECT_UNKNOWN; /* 빈 하위 cgroup이 많아도 예산을 지킨다 */
             if (n - off < DIRENT_NAME_OFF + 1)
                 return TG_PROTECT_UNKNOWN;
             memcpy(&reclen, buf + off + DIRENT_RECLEN_OFF, sizeof(reclen));
@@ -207,7 +213,7 @@ static int check_dir(int proc_fd, int dfd, int depth)
                     continue; /* 폴더가 아니거나 그 사이 사라졌다 */
                 return TG_PROTECT_UNKNOWN;
             }
-            r = check_dir(proc_fd, sub, depth + 1);
+            r = check_dir(proc_fd, sub, depth + 1, deadline_ns);
             close(sub);
             if (r != TG_PROTECT_NO)
                 return r;
@@ -215,7 +221,7 @@ static int check_dir(int proc_fd, int dfd, int depth)
     }
 }
 
-int tg_protect_check(int proc_fd, int parent_fd, const char *name)
+int tg_protect_check(int proc_fd, int parent_fd, const char *name, uint64_t deadline_ns)
 {
     int dfd;
     int r;
@@ -227,20 +233,21 @@ int tg_protect_check(int proc_fd, int parent_fd, const char *name)
     } while (dfd < 0 && errno == EINTR);
     if (dfd < 0)
         return TG_PROTECT_UNKNOWN;
-    r = check_dir(proc_fd, dfd, 0);
+    r = check_dir(proc_fd, dfd, 0, deadline_ns);
     close(dfd);
     return r;
 }
 
-int tg_targets_mark(struct tg_targets *t, int proc_fd, const char *parent, uint64_t now_ns)
+int tg_targets_mark(struct tg_targets *t, int proc_fd, const char *parent)
 {
     int dfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
     if (dfd < 0)
         return -errno;
-    for (uint32_t i = 0; i < t->n; i++)
-        t->t[i].protect = (uint8_t)tg_protect_check(proc_fd, dfd, t->t[i].name);
+    for (uint32_t i = 0; i < t->n; i++) {
+        if (t->t[i].protect == TG_PROTECT_UNKNOWN)
+            t->t[i].protect = (uint8_t)tg_protect_check(proc_fd, dfd, t->t[i].name, 0);
+    }
     close(dfd);
-    t->scanned_ns = now_ns;
     return 0;
 }

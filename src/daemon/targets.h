@@ -28,7 +28,7 @@ struct tg_target {
     int pressure_fd;               /* memory.pressure */
     int current_fd;                /* memory.current */
     uint64_t first_seen_ns;        /* 표에 처음 담은 단조 시각. 유예를 이때부터 센다 */
-    uint8_t protect;               /* tg_protect_state. 0 = 보호 대상 아님, 그 밖은 후보에서 뺀다 */
+    uint8_t protect;               /* 표에 담을 때 확인한 tg_protect_state. 종료 직전에 다시 확인한다 */
 };
 
 struct tg_targets {
@@ -37,8 +37,7 @@ struct tg_targets {
     uint32_t skipped; /* 표가 가득 차서 빠진 후보 수 */
     const char *match; /* 후보로 삼을 이름 패턴(tg_match_name). NULL이면 모두. tg_targets_init이 NULL로 둔다 */
     uint64_t min_bytes;  /* 새로 담을 최소 memory.current. 0이면 크기를 보지 않는다. tg_targets_init이 0으로 둔다 */
-    uint64_t scanned_ns; /* 보호 상태까지 계산해 마친 단조 시각. 0이면 아직 계산하지 않았다 */
-    unsigned watch_gen;  /* 보호 상태를 몇 번째 관찰에서 확인했는가(tg_scanner_checked) */
+    unsigned watch_gen;  /* 몇 번째 관찰에서 만든 표인가(tg_scanner_checked) */
 };
 
 void tg_targets_init(struct tg_targets *t);
@@ -51,7 +50,7 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep);
 
 /*
  * parent를 다시 읽어 next를 새로 만든다.
- *   - cur에 이미 있는 항목은 fd와 first_seen_ns를 그대로 가져온다(fd 공유).
+ *   - cur에 이미 있고 살아 있는 항목은 fd, first_seen_ns, 보호 상태를 그대로 가져온다(fd 공유).
  *   - 새 항목은 next->min_bytes 이상일 때만 fd를 열어 담고 first_seen_ns를 now_ns로 둔다.
  *     보호 상태는 확인 전이므로 TG_PROTECT_UNKNOWN이다(tg_targets_mark가 채운다).
  *   - 표가 가득 차면 옮겨 온 항목 중 min_bytes 미만이면서 가장 작은 것을 빼고 담는다.

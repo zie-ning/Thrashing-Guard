@@ -4,8 +4,9 @@
  * 디렉터리를 읽는 일은 스래싱 중에 블록될 수 있다. 메인 루프가 거기서 멈추면 감지 자체를
  * 못 하므로, 스캔은 별도 스레드가 맡고 메인 루프는 완성된 표만 읽는다.
  *
- * 평소에는 잠들어 있다가 cgroup이 생기거나 사라질 때(inotify) 목록과 발견 시각만 갱신한다.
- * 보호 설정(oom_score_adj)은 관찰 중(tg_scanner_watch)에만 interval_ms마다 확인한다.
+ * 평소에는 잠들어 있고, 관찰 중(tg_scanner_watch)에만 스캔한다. 관찰이 시작되면 바로, 그 뒤로는
+ * 스캔이 끝나고 interval_ms마다 되풀이한다. 관찰이 끝나도 표와 발견 시각은 남긴다. 비우면 다음 관찰에서
+ * 유예가 처음부터 다시 시작되기 때문이다. 이유는 docs/design/scan-on-pressure.md에 있다.
  *
  * 표는 두 벌이다. 스캔 스레드는 현재 표가 아닌 쪽에 새 표를 만든 뒤 한 번의 원자적 교체로
  * 공개한다. 메인 루프는 tg_scanner_acquire로 표를 잡고 쓴 뒤 tg_scanner_release로 놓는다.
@@ -30,8 +31,8 @@ struct tg_scanner {
     atomic_int current; /* 공개된 표의 번호 */
     atomic_int in_use;  /* 메인이 잡고 있는 표의 번호. 없으면 -1 */
     atomic_bool stop;
-    atomic_bool watching; /* 관찰 중. 목록과 보호 설정을 interval_ms마다 다시 확인한다 */
-    atomic_uint watch_gen;   /* 관찰이 시작된 횟수. 표가 이번 관찰에서 확인한 것인지 가린다 */
+    atomic_bool watching; /* 관찰 중. interval_ms마다 스캔한다 */
+    atomic_uint watch_gen;   /* 관찰이 시작된 횟수. 표가 이번 관찰에서 만든 것인지 가린다 */
     atomic_uint scans;       /* 성공한 스캔 횟수 (통계) */
     atomic_uint scan_errors; /* 실패한 스캔 횟수 (통계) */
     atomic_uint max_scan_us; /* 끝난 스캔 한 번에 걸린 최대 시간 (통계) */
@@ -40,17 +41,15 @@ struct tg_scanner {
     bool started;
     char parent[TG_CFG_PATH_CAP];
     char match[TG_CFG_MATCH_CAP]; /* 후보 이름 패턴 복사본. 두 표의 match가 이것을 가리킨다 */
-    uint32_t interval_ms; /* 관찰 중 스캔 주기이자, 평소 스캔 사이의 최소 간격 */
+    uint32_t interval_ms; /* 관찰 중 스캔이 끝난 뒤 다음 스캔까지의 간격 */
     int proc_fd; /* /proc 디렉터리. 보호 상태 계산에 쓴다 */
-    int ino_fd;  /* parent 아래 cgroup의 생성·삭제 알림 */
-    int ino_wd;
     int wake_fd; /* 메인이 관찰 시작과 종료를 알리는 eventfd */
 };
 
 /*
- * 첫 스캔을 동기로 끝낸 뒤 스레드를 시작한다. 이때 담은 항목도 그 시각부터 유예한다.
+ * 빈 표로 스레드를 시작한다. 스캔은 하지 않으므로 parent가 있는지도 확인하지 않는다.
  * min_bytes는 표에 새로 담을 최소 memory.current다(0이면 크기를 보지 않는다).
- * 첫 스캔이나 생성·삭제 감시(inotify) 등록이 실패하면 스레드를 만들지 않고 음수 errno를 돌려준다.
+ * 실패하면 음수 errno이고 아무것도 열려 있지 않다.
  */
 int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint64_t min_bytes,
                      uint32_t interval_ms);
@@ -59,13 +58,13 @@ int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match
 void tg_scanner_set_min_bytes(struct tg_scanner *s, uint64_t min_bytes);
 
 /*
- * 관찰의 시작과 끝을 알린다. 시작하면 스캔 스레드를 바로 깨워 목록과 보호 설정을 확인하게 한다.
+ * 관찰의 시작과 끝을 알린다. 시작하면 스캔 스레드를 바로 깨워 스캔하게 한다.
  * 기다리지 않으므로 메인 루프에서 불러도 된다.
  */
 void tg_scanner_watch(struct tg_scanner *s, bool on);
 
 /*
- * 잡고 있는 표 t의 보호 상태가 이번 관찰이 시작된 뒤에 확인한 것이면 true.
+ * 잡고 있는 표 t가 이번 관찰이 시작된 뒤에 만든 것이면 true.
  * false면 관찰을 시작하며 깨운 스캔이 아직 끝나지 않은 것이므로 종료 대상을 정하지 않는다.
  */
 bool tg_scanner_checked(struct tg_scanner *s, const struct tg_targets *t);

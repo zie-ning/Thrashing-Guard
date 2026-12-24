@@ -19,8 +19,8 @@
  *     - 어느 경로의 평균 조건을 충족했으나 그 경로의 MemAvailable 조건을 못 채우면 건너뜀(MEM_AVAILABLE)
  *     - 충족하면 후보를 고른다.
  *   후보 선택:
- *     제외: 유예 중인 후보, 윈도가 덜 찬 후보, 보호된 후보(kill_scope=cgroup일 때만).
- *           kill_scope=process면 보호된 후보도 고르되 "하나만 종료" 표시(cand_single_only)를 붙인다.
+ *     제외: 유예 중인 후보, 윈도가 덜 찬 후보. 보호 여부는 여기서 보지 않는다. 엔진이 종료 직전에
+ *           확인하고, 종료할 수 없으면 tg_judge_next로 다음 후보를 받는다.
  *     자격: 윈도 안 최대 사용량이 전체 메모리의 min_size_pct 이상
  *     순위: 증가량(최대 - 윈도 첫 샘플)이 전체의 min_growth_pct 이상인 후보 중 증가량이 가장 큰 것.
  *           없으면 최대 사용량이 가장 큰 것. 동률이면 샘플 후보 배열에서 앞에 있는 것.
@@ -78,8 +78,8 @@ enum tg_judge_reason {
     TG_R_NONE = 0,
     TG_R_CALM,          /* 압력이 가라앉아 관찰을 끝냈다 */
     TG_R_MEM_AVAILABLE, /* 압력은 높지만 MemAvailable이 아직 충분하다 */
-    TG_R_STALE_TARGETS, /* 후보 표의 보호 상태가 너무 낡았다. 종료하지 않는다 */
-    TG_R_NO_CANDIDATE,  /* 판단할 수 있는 후보가 없다 (보호·유예·윈도 덜 참) */
+    TG_R_STALE_TARGETS, /* 이번 관찰의 스캔이 아직 끝나지 않았다. 종료하지 않는다 */
+    TG_R_NO_CANDIDATE,  /* 판단할 수 있는 후보가 없다 (유예·윈도 덜 참) */
     TG_R_NO_CULPRIT,    /* 후보는 있으나 모두 자격(최소 사용량) 미달이다 */
     TG_R_GRACE,         /* 1등이 유예 중이다. 다른 후보를 대신 종료하지 않는다 */
     TG_R_COOLDOWN,      /* 쿨다운 중 */
@@ -97,8 +97,8 @@ enum tg_judge_kind {
 struct tg_cand_stat {
     bool ready;      /* 윈도가 가득 찼다 */
     bool in_grace;   /* 유예 중 */
-    bool is_protected;
-    bool qualified;  /* 순위에 넣는다: (ready || 유예 중) && !보호 && 최대 사용량 >= 최소. 유예 중인 것도 포함 */
+    bool is_protected; /* 담을 때 보호이거나 확인하지 못했다. 로그용이며 순위에 쓰지 않는다 */
+    bool qualified;  /* 순위에 넣는다: (ready || 유예 중) && 최대 사용량 >= 최소. 유예 중인 것도 포함 */
     bool eligible;   /* qualified && !유예 */
     bool growing;    /* 증가량 >= 최소 증가 */
     uint64_t max_bytes;    /* 윈도 안 최대 사용량. ready도 유예 중도 아니면 0 */
@@ -116,7 +116,6 @@ struct tg_decision {
     uint64_t cand_max_bytes; /* KILL일 때 선택된 후보의 값 */
     uint64_t cand_growth_bytes;
     bool cand_growing;
-    bool cand_single_only; /* 보호 프로세스가 섞인 후보. 하나만 종료할 수 있고 통째 종료는 안 된다 */
 };
 
 struct tg_judge {
@@ -131,7 +130,6 @@ struct tg_judge {
     uint32_t min_size_pct;
     uint32_t min_growth_pct;
     uint32_t grace_sec;
-    bool allow_protected; /* kill_scope=process: 보호된 후보도 "하나만 종료"로 고른다 */
 
     bool watching;
     enum tg_judge_reason last_skip;
@@ -155,7 +153,7 @@ struct tg_cand_sample {
     const char *name;
     uint64_t mem_bytes;     /* 후보 메모리 사용량(anon + file) */
     uint64_t first_seen_ns; /* tg_target.first_seen_ns */
-    bool is_protected;      /* 보호된 cgroup이면 후보에서 뺀다 */
+    bool is_protected;      /* 담을 때 보호이거나 확인하지 못했다. 로그용 */
 };
 
 struct tg_sample {
@@ -165,7 +163,7 @@ struct tg_sample {
     uint64_t io_full_total_us;   /* /proc/pressure/io full total */
     uint64_t mem_available_bytes;
     uint64_t mem_total_bytes;
-    bool targets_stale; /* 후보 표가 너무 오래됐거나 이번 관찰에서 아직 확인하지 않았다 */
+    bool targets_stale; /* 후보 표가 이번 관찰에서 만든 것이 아니다 */
     const struct tg_cand_sample *cand;
     uint32_t ncand;
 };

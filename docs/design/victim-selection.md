@@ -29,7 +29,7 @@ PSI는 "누가 메모리 때문에 **멈췄는가**"를 잰다. 압력을 만든
 
 다음은 후보에서 뺀다.
 
-- **보호된 cgroup**: 안에 `oom_score_adj=-1000`인 프로세스가 하나라도 있는 cgroup ([protection.md](protection.md))
+- **보호된 cgroup**: 안에 `oom_score_adj=-1000`인 프로세스가 하나라도 있는 cgroup은 통째로 종료하지 않는다. 순위에는 넣고 종료 직전에 확인해, 원인 프로세스 하나만 종료할 수도 없으면 다음 후보로 간다 ([scan-on-pressure.md](scan-on-pressure.md) 3절)
 - **유예 중인 cgroup**: 후보 표에 담은 지 30초가 안 된 것. 데몬 시작 때 이미 있던 cgroup도 유예한다. 유예 중인 것도 3.3절의 순위에는 넣으며, **1등이 유예 중이면 다음 후보를 대신 고르지 않고 기다린다**(`grace`). 자세한 이유는 [candidate-table.md](candidate-table.md)에 있다.
 - **윈도가 덜 찬 후보**: 아직 10초 분량의 샘플이 쌓이지 않은 것 (유예 중인 후보는 예외로, 쌓인 만큼으로 순위에 넣는다)
 
