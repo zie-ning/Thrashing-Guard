@@ -42,8 +42,7 @@ static bool live_in(const struct tg_targets *keep, const struct tg_target *e)
     if (keep == NULL)
         return false;
     for (uint32_t i = 0; i < keep->n; i++) {
-        if (keep->t[i].pressure_fd == e->pressure_fd && keep->t[i].current_fd == e->current_fd &&
-            strcmp(keep->t[i].name, e->name) == 0)
+        if (keep->t[i].current_fd == e->current_fd && strcmp(keep->t[i].name, e->name) == 0)
             return true;
     }
     return false;
@@ -56,11 +55,8 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep)
 
         if (live_in(keep, e))
             continue;
-        if (e->pressure_fd >= 0)
-            close(e->pressure_fd);
         if (e->current_fd >= 0)
             close(e->current_fd);
-        e->pressure_fd = -1;
         e->current_fd = -1;
     }
     t->n = 0;
@@ -137,8 +133,7 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
     struct tg_target *e;
     uint64_t bytes = 0;
     int slot = -1;
-    int pfd;
-    int sfd;
+    int fd;
 
     if (nlen == 0 || nlen >= TG_TARGET_NAME_CAP)
         return;
@@ -149,24 +144,18 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
     if (tg_targets_find(next, name) != NULL)
         return; /* 직전 표에서 옮겨 온 후보다 */
 
-    sfd = open_in_dir(dfd, name, nlen, "memory.current");
-    if (sfd < 0)
+    fd = open_in_dir(dfd, name, nlen, "memory.current");
+    if (fd < 0)
         return; /* 디렉터리가 아니거나 memory 컨트롤러가 없다 */
     /* 종료 자격에 못 미치는 크기는 담지 않는다. 커지면 다음 스캔에서 담는다 */
-    if (next->min_bytes > 0 && (!read_current(sfd, &bytes) || bytes < next->min_bytes)) {
-        close(sfd);
-        return;
-    }
-    pfd = open_in_dir(dfd, name, nlen, "memory.pressure");
-    if (pfd < 0) {
-        close(sfd);
+    if (next->min_bytes > 0 && (!read_current(fd, &bytes) || bytes < next->min_bytes)) {
+        close(fd);
         return;
     }
     if (next->n >= TG_MAX_TARGETS) {
         slot = find_small(next, cur);
         if (slot < 0) {
-            close(pfd);
-            close(sfd);
+            close(fd);
             next->skipped++;
             return;
         }
@@ -176,8 +165,7 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
     e = slot >= 0 ? &next->t[slot] : &next->t[next->n++];
     memcpy(e->name, name, nlen);
     e->name[nlen] = '\0';
-    e->pressure_fd = pfd;
-    e->current_fd = sfd;
+    e->current_fd = fd;
     e->first_seen_ns = now_ns;
     e->protect = TG_PROTECT_UNKNOWN; /* tg_targets_mark가 확인하기 전에는 보호로 다룬다 */
 }

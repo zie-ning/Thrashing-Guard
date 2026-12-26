@@ -1,8 +1,8 @@
 /*
  * targets.h - 종료 후보 cgroup 표
  *
- * target_parent의 직계 자식 디렉터리 중 memory.pressure와 memory.current를 열 수 있는 것을
- * 후보로 삼아 고정 크기 표에 담는다. 항목마다 두 파일의 fd를 열어 둔 채 보관해서
+ * target_parent의 직계 자식 디렉터리 중 memory.current를 열 수 있는 것(memory 컨트롤러가 켜진
+ * cgroup)을 후보로 삼아 고정 크기 표에 담는다. 항목마다 그 파일의 fd를 열어 둔 채 보관해서
  * 판단 루프가 경로 탐색 없이 pread로 읽을 수 있게 한다.
  *
  * 표를 만드는 쪽(스캔 스레드)과 읽는 쪽(메인 루프)이 이중 버퍼로 나뉜다. 두 표는 같은 항목의
@@ -25,7 +25,6 @@
 
 struct tg_target {
     char name[TG_TARGET_NAME_CAP]; /* target_parent 아래 디렉터리 이름 */
-    int pressure_fd;               /* memory.pressure */
     int current_fd;                /* memory.current */
     uint64_t first_seen_ns;        /* 표에 처음 담은 단조 시각. 유예를 이때부터 센다 */
     uint8_t protect;               /* 표에 담을 때 확인한 tg_protect_state. 종료 직전에 다시 확인한다 */

@@ -126,7 +126,7 @@
 
 **표의 구조**
 
-- 후보 표는 고정 크기(32칸)이고, 칸마다 `memory.pressure`와 `memory.current`의 fd를 열어 둔다. 판단 루프는 경로 탐색 없이 `pread`로 읽는다. `memory.pressure`는 memory 컨트롤러가 있는 cgroup인지 확인하는 용도로만 남아 있고 판단에는 쓰지 않는다(정리 후보).
+- 후보 표는 고정 크기(32칸)이고, 칸마다 `memory.current`의 fd를 열어 둔다. 이 파일이 없으면 memory 컨트롤러가 꺼진 cgroup이므로 후보에서 뺀다. 판단 루프는 경로 탐색 없이 `pread`로 읽는다.
 - 표에는 `memory.current`가 `min_size_pct` 이상인 후보만 새로 담는다. 담은 뒤에는 작아져도 남기고, 32칸이 찼을 때 새 후보가 오면 기준 미만인 것 중 가장 작은 것을 뺀다. 뺄 것이 없으면 제외하고 수(`skipped`)를 세며, 이벤트 루프가 관찰당 한 번 `targets full` 로그로 알린다. 이유와 감수하는 것은 [candidate-table.md](candidate-table.md)에 있다.
 - 시작할 때는 스캔하지 않고 **빈 표**로 시작한다. `target_parent`를 열 수 없으면 엔진 초기화가 시작을 거부한다.
 - 직전 표의 후보는 이름으로 바로 확인해 먼저 옮기고, 새 후보를 찾느라 폴더는 **한 번만** 훑는다.

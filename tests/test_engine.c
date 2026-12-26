@@ -114,8 +114,6 @@ static void mk_cg(const char *name, uint64_t bytes)
 
     snprintf(p, sizeof(p), "%s/%s", parent, name);
     TG_CHECK(mkdir(p, 0700) == 0);
-    cg_path(p, sizeof(p), name, "memory.pressure");
-    write_file(p, "");
     cg_path(p, sizeof(p), name, "cgroup.kill");
     write_file(p, "");
     cg_path(p, sizeof(p), name, "cgroup.procs"); /* 프로세스가 없다. 없으면 보호 여부를 알 수 없어 통째로 종료하지 않는다 */

@@ -1,8 +1,7 @@
 /*
  * test_targets.c - 후보 cgroup 표와 스캔 스레드 단위 테스트
  *
- * 임시 디렉터리에 cgroup 구조를 흉내 낸다. 후보 조건은 "하위 디렉터리에
- * memory.pressure와 memory.current 파일이 모두 열린다"이다.
+ * 임시 디렉터리에 cgroup 구조를 흉내 낸다. 후보 조건은 "하위 디렉터리의 memory.current가 열린다"이다.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -28,17 +27,13 @@ static void touch(const char *path)
         close(fd);
 }
 
-static void mk_cg(const char *name, bool pressure, bool stat_file)
+static void mk_cg(const char *name, bool current)
 {
     char p[256];
 
     snprintf(p, sizeof(p), "%s/%s", root, name);
     mkdir(p, 0755);
-    if (pressure) {
-        snprintf(p, sizeof(p), "%s/%s/memory.pressure", root, name);
-        touch(p);
-    }
-    if (stat_file) {
+    if (current) {
         snprintf(p, sizeof(p), "%s/%s/memory.current", root, name);
         touch(p);
     }
@@ -48,8 +43,6 @@ static void rm_cg(const char *name)
 {
     char p[256];
 
-    snprintf(p, sizeof(p), "%s/%s/memory.pressure", root, name);
-    unlink(p);
     snprintf(p, sizeof(p), "%s/%s/memory.current", root, name);
     unlink(p);
     snprintf(p, sizeof(p), "%s/%s", root, name);
@@ -74,9 +67,9 @@ static void test_rebuild_basic(void)
     struct tg_targets x;
     const struct tg_target *a;
 
-    mk_cg("a", true, true);
-    mk_cg("b", true, true);
-    mk_cg("c", true, false); /* memory.current 없음: 제외 */
+    mk_cg("a", true);
+    mk_cg("b", true);
+    mk_cg("c", false); /* memory.current 없음: 제외 */
     {
         char p[256];
         snprintf(p, sizeof(p), "%s/f", root);
@@ -93,9 +86,7 @@ static void test_rebuild_basic(void)
     TG_CHECK(tg_targets_find(&x, "c") == NULL);
     TG_CHECK(tg_targets_find(&x, "f") == NULL);
     if (a != NULL) {
-        TG_CHECK(fd_open(a->pressure_fd));
         TG_CHECK(fd_open(a->current_fd));
-        TG_CHECK(a->pressure_fd != a->current_fd);
         TG_CHECK_EQ_U64(a->first_seen_ns, 777); /* 처음 담은 것도 유예한다 */
     }
 
@@ -112,41 +103,37 @@ static void test_rebuild_reuse_and_remove(void)
     struct tg_targets x;
     struct tg_targets y;
     int a_fd;
-    int b_pfd;
-    int b_sfd;
+    int b_fd;
     const struct tg_target *e;
 
-    mk_cg("a", true, true);
-    mk_cg("b", true, true);
+    mk_cg("a", true);
+    mk_cg("b", true);
     tg_targets_init(&x);
     tg_targets_init(&y);
     TG_CHECK(tg_targets_rebuild(&x, NULL, root, 100) == 0);
-    a_fd = tg_targets_find(&x, "a")->pressure_fd;
-    b_pfd = tg_targets_find(&x, "b")->pressure_fd;
-    b_sfd = tg_targets_find(&x, "b")->current_fd;
+    a_fd = tg_targets_find(&x, "a")->current_fd;
+    b_fd = tg_targets_find(&x, "b")->current_fd;
 
     /* b가 사라지고 d가 생긴다 */
     rm_cg("b");
-    mk_cg("d", true, true);
+    mk_cg("d", true);
     TG_CHECK(tg_targets_rebuild(&y, &x, root, 500) == 0);
     TG_CHECK_EQ_U64(y.n, 2);
     e = tg_targets_find(&y, "a");
-    TG_CHECK(e != NULL && e->pressure_fd == a_fd); /* fd 공유 */
+    TG_CHECK(e != NULL && e->current_fd == a_fd); /* fd 공유 */
     TG_CHECK(e != NULL && e->first_seen_ns == 100); /* 처음 담은 시각 유지 */
     e = tg_targets_find(&y, "d");
     TG_CHECK(e != NULL && e->first_seen_ns == 500); /* 새 항목은 지금 시각 */
     TG_CHECK(tg_targets_find(&y, "b") == NULL);
     /* x가 아직 b를 들고 있으므로 fd는 열려 있어야 한다 */
-    TG_CHECK(fd_open(b_pfd));
-    TG_CHECK(fd_open(b_sfd));
+    TG_CHECK(fd_open(b_fd));
 
     /* x를 다시 만들 때 y에 없는 b의 fd가 닫힌다 */
     TG_CHECK(tg_targets_rebuild(&x, &y, root, 900) == 0);
-    TG_CHECK(!fd_open(b_pfd));
-    TG_CHECK(!fd_open(b_sfd));
+    TG_CHECK(!fd_open(b_fd));
     TG_CHECK_EQ_U64(x.n, 2);
-    TG_CHECK(fd_open(tg_targets_find(&x, "a")->pressure_fd));
-    TG_CHECK(tg_targets_find(&x, "a")->pressure_fd == a_fd);
+    TG_CHECK(fd_open(tg_targets_find(&x, "a")->current_fd));
+    TG_CHECK(tg_targets_find(&x, "a")->current_fd == a_fd);
 
     tg_targets_release(&x, &y);
     tg_targets_release(&y, NULL);
@@ -160,11 +147,11 @@ static void test_rebuild_failure_keeps_cur(void)
     struct tg_targets y;
     int a_fd;
 
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     tg_targets_init(&x);
     tg_targets_init(&y);
     TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
-    a_fd = tg_targets_find(&x, "a")->pressure_fd;
+    a_fd = tg_targets_find(&x, "a")->current_fd;
 
     TG_CHECK(tg_targets_rebuild(&y, &x, "/nonexistent/tg", 2) == -ENOENT);
     TG_CHECK_EQ_U64(y.n, 0);
@@ -184,7 +171,7 @@ static void test_recreated_cgroup_is_new_entry(void)
     char q[256];
     int old_fd;
 
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     tg_targets_init(&x);
     tg_targets_init(&y);
     TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
@@ -225,10 +212,10 @@ static void test_match_filters_candidates(void)
 {
     struct tg_targets x;
 
-    mk_cg("docker-1.scope", true, true);
-    mk_cg("docker-2.scope", true, true);
-    mk_cg("sshd.service", true, true);
-    mk_cg("myapp.service", true, true);
+    mk_cg("docker-1.scope", true);
+    mk_cg("docker-2.scope", true);
+    mk_cg("sshd.service", true);
+    mk_cg("myapp.service", true);
 
     /* 패턴이 없으면(NULL) 모두 후보 */
     tg_targets_init(&x);
@@ -267,7 +254,7 @@ static void test_overflow(void)
 
     for (int i = 0; i < 34; i++) {
         snprintf(name, sizeof(name), "c%02d", i);
-        mk_cg(name, true, true);
+        mk_cg(name, true);
     }
     tg_targets_init(&x);
     TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
@@ -283,7 +270,7 @@ static void test_overflow(void)
             snprintf(kept[i], sizeof(kept[i]), "%s", x.t[i].name);
         for (int i = 0; i < 3; i++) {
             snprintf(name, sizeof(name), "new%d", i);
-            mk_cg(name, true, true);
+            mk_cg(name, true);
         }
         tg_targets_init(&y);
         TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
@@ -323,8 +310,8 @@ static void test_size_filter(void)
     struct tg_targets x;
     struct tg_targets y;
 
-    mk_cg("big", true, true);
-    mk_cg("small", true, true);
+    mk_cg("big", true);
+    mk_cg("small", true);
     write_current("big", 200);
     write_current("small", 99);
     tg_targets_init(&x);
@@ -358,7 +345,7 @@ static void test_full_table_drops_small(void)
 
     for (int i = 0; i < TG_MAX_TARGETS; i++) {
         snprintf(name, sizeof(name), "c%02d", i);
-        mk_cg(name, true, true);
+        mk_cg(name, true);
         write_current(name, 100);
     }
     tg_targets_init(&x);
@@ -371,7 +358,7 @@ static void test_full_table_drops_small(void)
 
     /* c07이 작아지고 새 큰 후보가 생기면 c07을 빼고 담는다 */
     write_current("c07", 10);
-    mk_cg("new", true, true);
+    mk_cg("new", true);
     write_current("new", 500);
     TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
     TG_CHECK_EQ_U64(y.n, TG_MAX_TARGETS);
@@ -401,11 +388,11 @@ static void test_long_name(void)
     /* Docker scope 이름 길이(약 80자)는 담긴다 */
     memset(ok, 'x', 80);
     ok[80] = '\0';
-    mk_cg(ok, true, true);
+    mk_cg(ok, true);
     /* 용량을 넘는 이름은 조용히 제외된다 */
     memset(name, 'y', TG_TARGET_NAME_CAP + 4);
     name[TG_TARGET_NAME_CAP + 4] = '\0';
-    mk_cg(name, true, true);
+    mk_cg(name, true);
 
     tg_targets_init(&x);
     TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
@@ -454,7 +441,7 @@ static void test_scanner(void)
     struct tg_scanner s;
     const struct tg_targets *t;
 
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == 0);
     t = tg_scanner_acquire(&s);
     TG_CHECK_EQ_U64(t->n, 0); /* 켤 때는 스캔하지 않는다 */
@@ -464,7 +451,7 @@ static void test_scanner(void)
     TG_CHECK(wait_for(&s, "a", true));
 
     /* 관찰 도중 나타난 항목이 공개 표에 반영된다 */
-    mk_cg("e", true, true);
+    mk_cg("e", true);
     TG_CHECK(wait_for(&s, "e", true));
     t = tg_scanner_acquire(&s);
     TG_CHECK(tg_targets_find(t, "e") != NULL && tg_targets_find(t, "e")->first_seen_ns > 0);
@@ -484,7 +471,7 @@ static void test_scanner_holds_table(void)
     struct tg_scanner s;
     const struct tg_targets *t;
 
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == 0);
     tg_scanner_watch(&s, true);
     TG_CHECK(wait_for(&s, "a", true));
@@ -492,7 +479,7 @@ static void test_scanner_holds_table(void)
     /* 메인이 표를 잡고 있는 동안에는 그 표가 바뀌지 않는다 */
     t = tg_scanner_acquire(&s);
     TG_CHECK_EQ_U64(t->n, 1);
-    mk_cg("g", true, true);
+    mk_cg("g", true);
     for (int i = 0; i < 15; i++) {
         usleep(20000);
         TG_CHECK_EQ_U64(t->n, 1); /* 잡은 표는 그대로 */
@@ -513,13 +500,13 @@ static void test_scanner_sleeps_until_needed(void)
     uint64_t seen_ns;
     unsigned n;
 
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     touch_procs("a", true);
-    mk_cg("b", true, true); /* cgroup.procs가 없어 보호 여부를 확인하지 못한다 */
+    mk_cg("b", true); /* cgroup.procs가 없어 보호 여부를 확인하지 못한다 */
     TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 20) == 0);
 
     /* 평소에는 주기가 여러 번 지나도, cgroup이 생겨도 스캔하지 않는다 */
-    mk_cg("e", true, true);
+    mk_cg("e", true);
     touch_procs("e", true);
     usleep(200000);
     TG_CHECK_EQ_U64(atomic_load(&s.scans), 0);
@@ -576,7 +563,7 @@ static void test_scanner_watch_is_immediate(void)
 {
     struct tg_scanner s;
 
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 60000) == 0);
     /* 간격이 1분이어도 관찰 시작은 기다리지 않는다 */
     tg_scanner_watch(&s, true);
@@ -606,7 +593,7 @@ static void test_scanner_parent_recreated(void)
     TG_CHECK_EQ_U64(atomic_load(&s.scans), 0);
 
     TG_CHECK(mkdir(root, 0755) == 0);
-    mk_cg("a", true, true);
+    mk_cg("a", true);
     TG_CHECK(wait_for(&s, "a", true));
 
     tg_scanner_stop(&s);
