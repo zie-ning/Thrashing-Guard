@@ -108,7 +108,7 @@ static void mk_cg(const char *name, uint64_t bytes)
 {
     char p[256];
     char v[32];
-    static const char *const files[] = {"memory.pressure", "cgroup.kill", "cgroup.procs"};
+    static const char *const files[] = {"cgroup.kill", "cgroup.procs"};
 
     snprintf(p, sizeof(p), "%s/%s", parent, name);
     TG_CHECK(mkdir(p, 0700) == 0);
