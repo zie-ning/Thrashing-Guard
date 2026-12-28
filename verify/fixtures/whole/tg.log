@@ -1,0 +1,14 @@
+2026-12-24T09:45:37.942Z info start mode=kill scope=process
+2026-12-24T09:46:13.147Z info trigger watch start
+2026-12-24T09:46:23.149Z info judge skip reason=mem_available sys_avg_x100=2613 io_avg_x100=4873 avail_x100=1353
+2026-12-24T09:46:33.648Z info judge calm sys_avg_x100=191 io_avg_x100=786
+2026-12-24T09:47:30.819Z info trigger watch start
+2026-12-24T09:47:40.821Z warn judge kill cand=docker-hog.scope dry_run=0 result=0 scope=cgroup why=main pid=1095 anon_kib=450612 share_x100=10000 nproc=1 pick_us=187 path=mem sys_avg_x100=1757 io_avg_x100=6653 avail_x100=0 max_bytes=463187968 growth_bytes=18911232 growi...
+2026-12-24T09:47:40.821Z info judge cand name=docker-hog.scope max_bytes=463187968 growth_bytes=18911232 ready=1 eligible=1 growing=1 grace=0 protected=0
+2026-12-24T09:47:40.821Z info judge cand name=docker-app.scope max_bytes=116043776 growth_bytes=294912 ready=1 eligible=1 growing=0 grace=0 protected=0
+2026-12-24T09:47:40.821Z info judge cand name=docker-guard.scope max_bytes=116236288 growth_bytes=561152 ready=1 eligible=1 growing=0 grace=0 protected=1
+2026-12-24T09:47:41.427Z info trigger watch start
+2026-12-24T09:47:52.928Z info judge calm sys_avg_x100=38 io_avg_x100=2423
+2026-12-24T09:49:01.161Z info stop
+2026-12-24T09:49:01.161Z info stats triggers=3 ticks=171 skips=1 calms=2 kills=1 dry_kills=0 proc_kills=0 escalations=0 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=2 max_pick_us=187
+2026-12-24T09:49:01.161Z info scan stats scans=43 scan_errors=0 max_scan_us=235

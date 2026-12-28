@@ -1,0 +1,10 @@
+2026-12-24T09:37:42.006Z info start mode=kill scope=process
+2026-12-24T09:38:14.957Z info trigger watch start
+2026-12-24T09:38:24.958Z info judge skip reason=mem_available sys_avg_x100=2624 io_avg_x100=4875 avail_x100=1415
+2026-12-24T09:38:37.458Z info judge calm sys_avg_x100=455 io_avg_x100=907
+2026-12-24T09:39:32.205Z info trigger watch start
+2026-12-24T09:39:42.205Z info judge skip reason=mem_available sys_avg_x100=1146 io_avg_x100=6644 avail_x100=4239
+2026-12-24T09:39:53.956Z info judge calm sys_avg_x100=1 io_avg_x100=2370
+2026-12-24T09:42:52.043Z info stop
+2026-12-24T09:42:52.043Z info stats triggers=2 ticks=179 skips=2 calms=2 kills=0 dry_kills=0 proc_kills=0 escalations=0 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=1 max_pick_us=0
+2026-12-24T09:42:52.043Z info scan stats scans=45 scan_errors=0 max_scan_us=156

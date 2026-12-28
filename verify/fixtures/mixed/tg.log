@@ -1,0 +1,11 @@
+2026-12-24T09:58:42.620Z info start mode=kill scope=process
+2026-12-24T09:59:16.989Z info trigger watch start
+2026-12-24T09:59:26.989Z info judge skip reason=mem_available sys_avg_x100=3619 io_avg_x100=4691 avail_x100=1260
+2026-12-24T09:59:37.740Z info judge calm sys_avg_x100=392 io_avg_x100=1003
+2026-12-24T10:00:30.692Z info trigger watch start
+2026-12-24T10:00:40.694Z warn judge kill cand=docker-hog.scope dry_run=0 result=0 scope=process pid=1122 anon_kib=450616 share_x100=9994 nproc=3 pick_us=405 path=mem sys_avg_x100=1125 io_avg_x100=6085 avail_x100=0 max_bytes=462733312 growth_bytes=38576128 growing=1
+2026-12-24T10:00:53.194Z info judge calm sys_avg_x100=0 io_avg_x100=1970
+2026-12-24T10:00:53.194Z info judge confirm cand=docker-hog.scope outcome=calm
+2026-12-24T10:02:00.198Z info stop
+2026-12-24T10:02:00.198Z info stats triggers=2 ticks=175 skips=1 calms=2 kills=1 dry_kills=0 proc_kills=1 escalations=0 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=1 max_pick_us=405
+2026-12-24T10:02:00.198Z info scan stats scans=44 scan_errors=0 max_scan_us=196

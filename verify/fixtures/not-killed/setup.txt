@@ -1,0 +1,12 @@
+6.8.0-138-generic
+MemTotal:         984620 kB
+active
+/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --dry-run 
+proc hog 1089 tg-load adj=0 ppid=1
+proc app 913 tg-load adj=0 ppid=1
+proc guard 915 tg-load adj=-1000 ppid=1
+active
+active
+active
+active
+active
