@@ -576,11 +576,21 @@ static void test_gone_candidate_is_dropped(void)
  */
 static void test_scan_open_failure_holds_then_moves_on(void)
 {
+    uint64_t since;
+
     env_up_with(false);
     set_current("B", MIB(300));
     fault_on(FAULT_OPENAT, -1, "A/memory.current", ENOMEM);
     trigger();
     fault_off();
+    /*
+     * 보류는 스캔 스레드가 실제 시계로 적은 시각부터 센다. 스캔이 늦게 시작돼도 결과가 같도록
+     * 여섯 번째 틱이 만료 시각에 오게 맞춘다. 다섯 번째 틱은 보류가 없으면 종료했을 때다.
+     */
+    since = tg_scanner_acquire(&sc)->incomplete_ns;
+    tg_scanner_release(&sc);
+    TG_CHECK(since != 0);
+    now_ns = since + cfg.sustain_sec * 1000000000ull - 5 * TICK_NS;
     ticks(5, FULL60_US);
     TG_CHECK_EQ_U64(eng.st.kills, 0);
     check_killed(false, false);
