@@ -2,7 +2,7 @@
 #
 #   make                 # glibc 정적 링크로 thrash-guard 빌드
 #   make LIBC=musl       # musl 정적 링크 빌드 (musl-tools 필요)
-#   make test            # 단위 테스트 (ASan/UBSan, 동적 링크)
+#   make test            # 단위 테스트 (ASan/UBSan, 동적 링크). -j4를 주면 동시에 빌드하고 실행한다
 #   make test-tsan       # 스레드 데이터 경쟁 검사 (ThreadSanitizer)
 #   make lint            # cppcheck 정적 분석
 #
@@ -34,7 +34,7 @@ DAEMON_SRC := src/daemon/main.c
 
 DAEMON  := $(BUILD)/thrash-guard
 
-.PHONY: all test test-tsan lint clean
+.PHONY: all test test-tsan run-daemon run-tsan-daemon lint clean FORCE
 
 all: $(DAEMON)
 
@@ -51,38 +51,72 @@ TESTS := $(TBUILD)/test_procfs $(TBUILD)/test_fmt $(TBUILD)/test_cgscan \
          $(TBUILD)/test_config $(TBUILD)/test_policy $(TBUILD)/test_targets \
          $(TBUILD)/test_judge $(TBUILD)/test_killer $(TBUILD)/test_engine $(TBUILD)/test_protect $(TBUILD)/test_match $(TBUILD)/test_envcheck $(TBUILD)/test_noalloc $(TBUILD)/test_log $(TBUILD)/test_procpick
 
+HDRS := $(wildcard src/common/*.h src/daemon/*.h)
+
 # 시스템 호출 실패를 넣는 테스트(tests/fault.h)는 링커가 호출을 가로채게 한다. 데몬 빌드에는 영향이 없다.
 %/test_engine %/test_targets: TEST_LDFLAGS := -Wl,--wrap=pread,--wrap=openat,--wrap=fstatat
 
-$(TBUILD)/test_%: tests/test_%.c $(COMMON_SRC) $(DAEMON_LIB_SRC) tests/tg_test.h tests/fault.h \
-                  $(wildcard src/common/*.h src/daemon/*.h)
+# 데몬 소스는 새니타이저마다 한 번만 컴파일해 모든 테스트가 함께 링크한다.
+TEST_OBJ := $(patsubst %.c,$(TBUILD)/obj/%.o,$(COMMON_SRC) $(DAEMON_LIB_SRC))
+
+$(TBUILD)/obj/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
-	$(TEST_CC) $(CSTD) $(WARN) $(TEST_CFLAGS) $(INC) -Itests $(TEST_LDFLAGS) -o $@ $< $(COMMON_SRC) $(DAEMON_LIB_SRC)
+	$(TEST_CC) $(CSTD) $(WARN) $(TEST_CFLAGS) $(INC) -c -o $@ $<
+
+$(TBUILD)/test_%: tests/test_%.c $(TEST_OBJ) $(HDRS) tests/tg_test.h tests/fault.h
+	@mkdir -p $(@D)
+	$(TEST_CC) $(CSTD) $(WARN) $(TEST_CFLAGS) $(INC) -Itests $(TEST_LDFLAGS) -o $@ $< $(TEST_OBJ)
 
 # 무할당 시험은 malloc을 직접 가로채므로 sanitizer 없이 따로 빌드한다.
 $(TBUILD)/test_noalloc: tests/test_noalloc.c $(COMMON_SRC) $(DAEMON_LIB_SRC) tests/tg_test.h                         $(wildcard src/common/*.h src/daemon/*.h)
 	@mkdir -p $(@D)
 	$(TEST_CC) $(CSTD) $(WARN) -O1 -g $(INC) -Itests -o $@ $< $(COMMON_SRC) $(DAEMON_LIB_SRC)
 
-test: $(TESTS)
-	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
+# 테스트마다 타깃을 하나씩 두어 make -j로 동시에 실행한다. 출력은 프로그램이 끝난 뒤 한꺼번에 내보내
+# 섞이지 않게 한다.
+test: $(TESTS:%=run/%) run-daemon
+
+run/%: % FORCE
+	@out=$$(./$< 2>&1); rc=$$?; printf '== %s\n%s\n' "$<" "$$out"; exit $$rc
+
+# 데몬 자체도 새니타이저로 빌드해 켜고 끈다. 테스트에 링크하지 않는 main.c와 시작·종료 순서를 검사한다.
+$(TBUILD)/thrash-guard: $(DAEMON_SRC) $(TEST_OBJ) $(HDRS)
+	$(TEST_CC) $(CSTD) $(WARN) $(TEST_CFLAGS) $(INC) -o $@ $(DAEMON_SRC) $(TEST_OBJ)
+
+run-daemon: $(TBUILD)/thrash-guard tests/daemon_run.sh FORCE
+	@out=$$(bash tests/daemon_run.sh ./$< 2>&1); rc=$$?; printf '== %s\n%s\n' "$<" "$$out"; exit $$rc
+
+FORCE:
 
 # 스레드를 쓰는 모듈(로그 링버퍼, 스캔 스레드)의 데이터 경쟁 검사. ThreadSanitizer는
 # AddressSanitizer와 함께 쓸 수 없어 별도 빌드로 돌린다.
 TSBUILD := build/tsan
 TSAN_TESTS := $(TSBUILD)/test_log $(TSBUILD)/test_targets $(TSBUILD)/test_engine
 
-$(TSBUILD)/test_%: tests/test_%.c $(COMMON_SRC) $(DAEMON_LIB_SRC) tests/tg_test.h tests/fault.h \
-                   $(wildcard src/common/*.h src/daemon/*.h)
+TSAN_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=thread \
+               -fno-sanitize-recover=all -DTG_FIXTURE_DIR='"tests/fixtures"'
+TSAN_OBJ := $(patsubst %.c,$(TSBUILD)/obj/%.o,$(COMMON_SRC) $(DAEMON_LIB_SRC))
+
+$(TSBUILD)/obj/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
-	$(TEST_CC) $(CSTD) $(WARN) -O1 -g -fno-omit-frame-pointer -fsanitize=thread \
-	    -fno-sanitize-recover=all -DTG_FIXTURE_DIR='"tests/fixtures"' $(INC) -Itests \
-	    $(TEST_LDFLAGS) -o $@ $< $(COMMON_SRC) $(DAEMON_LIB_SRC)
+	$(TEST_CC) $(CSTD) $(WARN) $(TSAN_CFLAGS) $(INC) -c -o $@ $<
+
+$(TSBUILD)/test_%: tests/test_%.c $(TSAN_OBJ) $(HDRS) tests/tg_test.h tests/fault.h
+	@mkdir -p $(@D)
+	$(TEST_CC) $(CSTD) $(WARN) $(TSAN_CFLAGS) $(INC) -Itests $(TEST_LDFLAGS) -o $@ $< $(TSAN_OBJ)
 
 # 최신 커널의 주소 무작위화(vm.mmap_rnd_bits)가 ThreadSanitizer와 충돌하는 환경이 있어,
 # 시스템 설정은 건드리지 않고 프로세스 단위로 무작위화를 끄고(setarch -R) 실행한다.
-test-tsan: $(TSAN_TESTS)
-	@set -e; for t in $(TSAN_TESTS); do echo "== $$t"; setarch $$(uname -m) -R ./$$t; done
+test-tsan: $(TSAN_TESTS:%=run-tsan/%) run-tsan-daemon
+
+run-tsan/%: % FORCE
+	@out=$$(setarch $$(uname -m) -R ./$< 2>&1); rc=$$?; printf '== %s\n%s\n' "$<" "$$out"; exit $$rc
+
+$(TSBUILD)/thrash-guard: $(DAEMON_SRC) $(TSAN_OBJ) $(HDRS)
+	$(TEST_CC) $(CSTD) $(WARN) $(TSAN_CFLAGS) $(INC) -o $@ $(DAEMON_SRC) $(TSAN_OBJ)
+
+run-tsan-daemon: $(TSBUILD)/thrash-guard tests/daemon_run.sh FORCE
+	@out=$$(bash tests/daemon_run.sh setarch $$(uname -m) -R ./$< 2>&1); rc=$$?; printf '== %s\n%s\n' "$<" "$$out"; exit $$rc
 
 lint:
 	cppcheck --enable=warning,performance,portability --std=c11 --error-exitcode=1 \
