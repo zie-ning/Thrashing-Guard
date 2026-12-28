@@ -255,7 +255,6 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
         uint64_t span_ns = j->span_us * 1000ull;
         uint32_t oldest = memwin_oldest(&sl->mem, cap);
         uint32_t first_in = sl->mem.filled;
-        uint64_t newest_ns = sl->mem.ns[(sl->mem.head + cap - 1) % cap];
 
         for (uint32_t k = 0; k < sl->mem.filled; k++) {
             uint64_t t = sl->mem.ns[(oldest + k) % cap];
@@ -267,7 +266,11 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
         }
         if (first_in == sl->mem.filled)
             return;
-        st->ready = (newest_ns - sl->mem.ns[(oldest + first_in) % cap]) + j->interval_ns +
+        /*
+         * 마지막 샘플이 아니라 지금을 기준으로 센다. 이번에 읽지 못한 후보(unread)도 기록이 span 안에 남아
+         * 있는 동안은 준비된 것으로 본다. 계속 읽지 못하면 위의 조건에 걸려 span 뒤에 빠진다.
+         */
+        st->ready = (s->now_ns - sl->mem.ns[(oldest + first_in) % cap]) + j->interval_ns +
                         j->interval_ns / WINDOW_SLACK_DIVISOR >= span_ns;
         /*
          * 유예 중인 후보는 윈도가 덜 찼어도 쌓인 만큼으로 지표를 낸다. 종료하지 않고 "기다릴지"를
@@ -394,7 +397,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         j->io_prev_total_us = s->io_full_total_us;
     j->sys_prev_now_ns = s->now_ns;
 
-    /* 이번 샘플에 없는 후보의 상태는 버린다. 다시 나타나면 처음부터 쌓는다. */
+    /* 이번 샘플에 없는(사라진) 후보의 상태는 버린다. 다시 나타나면 처음부터 쌓는다. */
     for (uint32_t i = 0; i < TG_MAX_TARGETS; i++) {
         if (j->slot[i].used && !in_sample(s, nc, j->slot[i].name))
             j->slot[i].used = false;
@@ -412,7 +415,8 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         }
         if (sl == NULL)
             sl = slot_alloc(j, c->name, c->first_seen_ns);
-        if (sl != NULL) /* 표 크기가 TG_MAX_TARGETS라 정상 입력에서는 항상 성공한다 */
+        /* 표 크기가 TG_MAX_TARGETS라 정상 입력에서는 항상 성공한다. 읽지 못했으면 지난 기록만 남긴다 */
+        if (sl != NULL && !c->unread)
             memwin_push(j, &sl->mem, c->mem_bytes / 1024, s->now_ns);
         fill_stat(j, sl, c, s, &j->stat[i]);
     }
@@ -467,7 +471,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         d.path = path;
     }
 
-    /* 이번 관찰의 스캔이 끝나기 전에는 후보 목록이 옛것이므로 종료하지 않는다. */
+    /* 후보 목록이 옛것이거나 열지 못한 후보가 있으면 종료하지 않는다. */
     if (s->targets_stale) {
         skip_once(j, &d, TG_R_STALE_TARGETS);
         return d;

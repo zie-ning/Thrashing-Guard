@@ -38,6 +38,7 @@ struct sim {
     uint64_t io_us;      /* io full 누적 */
     uint32_t io_tick_pct; /* 한 샘플(250 ms) 중 io full 비율 */
     uint32_t absent; /* 비트가 켜진 후보는 이번 샘플에서 빠진다 */
+    uint32_t unread; /* 비트가 켜진 후보는 이번 샘플에서 사용량을 읽지 못했다 */
     struct tg_cand_sample cs[NC];
     int ticks;
 };
@@ -72,6 +73,7 @@ static struct tg_decision sim_tick(struct sim *s, uint32_t sys_pct)
         s->cs[n].mem_bytes = s->mem[i];
         s->cs[n].first_seen_ns = s->first_seen[i];
         s->cs[n].is_protected = s->prot[i];
+        s->cs[n].unread = ((s->unread >> i) & 1u) != 0;
         n++;
     }
     smp.now_ns = s->now;
@@ -731,11 +733,39 @@ static void test_candidate_disappears(void)
     TG_CHECK_EQ_U64(s.ticks, 70); /* 복귀한 31번째 샘플부터 40칸이 모이는 70번째 */
 }
 
+/* 읽지 못한 후보는 최근 10초 안의 기록으로 판단하고, 그보다 오래 읽지 못하면 빠진다 */
+static void test_unread_candidate_uses_history(void)
+{
+    static const int misses[] = {1, 20, 40, 41};
+
+    for (size_t k = 0; k < sizeof(misses) / sizeof(misses[0]); k++) {
+        struct sim s;
+        struct tg_decision d;
+
+        sim_init(&s, 2);
+        s.mem[1] = MIB(300); /* A(400 MiB)가 원인이고 B는 무고하다 */
+        s.avail = MIB(600);  /* 여유 메모리가 많아 아직 종료하지 않는다 */
+        tg_judge_trigger(&s.j);
+        for (int i = 0; i < 45; i++)
+            d = sim_tick(&s, 60);
+
+        s.unread = 1;
+        s.mem[0] = 0; /* 읽지 못한 값은 쓰지 않아야 한다 */
+        for (int i = 0; i < misses[k] - 1; i++)
+            d = sim_tick(&s, 60);
+        s.avail = MIB(50);
+        d = sim_tick(&s, 60);
+        TG_CHECK(d.kind == TG_J_KILL);
+        TG_CHECK_EQ_U64((uint64_t)d.cand_index, misses[k] <= 40 ? 0 : 1);
+        TG_CHECK_EQ_U64(d.cand_max_bytes, misses[k] <= 40 ? MIB(400) : MIB(300));
+    }
+}
+
 static void test_irregular_interval(void)
 {
     struct sim s;
     struct tg_sample smp = {0};
-    struct tg_cand_sample c;
+    struct tg_cand_sample c = {0};
     struct tg_decision d;
     uint64_t now = SEC(1000);
     uint64_t sys = 0;
@@ -1040,6 +1070,7 @@ int main(void)
     TG_RUN(test_stale_candidate_peak_is_ignored);
     TG_RUN(test_recreated_cgroup_restarts_window);
     TG_RUN(test_candidate_disappears);
+    TG_RUN(test_unread_candidate_uses_history);
     TG_RUN(test_irregular_interval);
     TG_RUN(test_jitter_keeps_candidate_ready);
     TG_RUN(test_jitter_keeps_system_window_full);

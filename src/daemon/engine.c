@@ -630,11 +630,15 @@ void tg_engine_tick(struct tg_engine *e, uint64_t now_ns)
     } else {
         uint64_t total_kib = e->sbuf.s.mem_total_bytes / 1024;
 
+        e->st.cand_read_errors += e->sbuf.read_failed;
         /* 후보 표의 크기 기준을 지금의 MemTotal에 맞춘다(judge의 크기 자격과 같은 올림) */
         if (total_kib > 0)
             tg_scanner_set_min_bytes(e->scanner, (total_kib * e->cfg->min_size_pct + 99) / 100 * 1024);
         /* 이번 관찰에서 시작한 스캔이 끝나기 전에는 종료 대상을 정하지 않는다. 샘플은 그동안에도 쌓는다 */
         if (!tg_scanner_checked(e->scanner, t))
+            e->sbuf.s.targets_stale = true;
+        /* 열지 못한 후보가 있으면 원인이 빠져 있을 수 있다. 윈도 길이까지만 기다린다 */
+        if (tg_scanner_incomplete(t, now_ns, (uint64_t)e->cfg->sustain_sec * 1000000000ull))
             e->sbuf.s.targets_stale = true;
         d = tg_judge_tick(&e->judge, &e->sbuf.s, &e->policy);
         switch (d.kind) {
@@ -713,6 +717,8 @@ void tg_engine_log_summary(struct tg_engine *e)
     tg_buf_str(&b, "scan stats");
     tg_buf_kv_u64(&b, "scans", atomic_load(&e->scanner->scans));
     tg_buf_kv_u64(&b, "scan_errors", atomic_load(&e->scanner->scan_errors));
+    tg_buf_kv_u64(&b, "open_errors", atomic_load(&e->scanner->open_errors));
     tg_buf_kv_u64(&b, "max_scan_us", atomic_load(&e->scanner->max_scan_us));
+    tg_buf_kv_u64(&b, "cand_read_errors", e->st.cand_read_errors);
     tg_log_end(e->log, &b);
 }

@@ -78,7 +78,7 @@ enum tg_judge_reason {
     TG_R_NONE = 0,
     TG_R_CALM,          /* 압력이 가라앉아 관찰을 끝냈다 */
     TG_R_MEM_AVAILABLE, /* 압력은 높지만 MemAvailable이 아직 충분하다 */
-    TG_R_STALE_TARGETS, /* 이번 관찰의 스캔이 아직 끝나지 않았다. 종료하지 않는다 */
+    TG_R_STALE_TARGETS, /* 이번 관찰의 스캔이 끝나지 않았거나 열지 못한 후보가 있다. 종료하지 않는다 */
     TG_R_NO_CANDIDATE,  /* 판단할 수 있는 후보가 없다 (유예·윈도 덜 참) */
     TG_R_NO_CULPRIT,    /* 후보는 있으나 모두 자격(최소 사용량) 미달이다 */
     TG_R_GRACE,         /* 1등이 유예 중이다. 다른 후보를 대신 종료하지 않는다 */
@@ -151,9 +151,10 @@ struct tg_judge {
 /* 샘플 한 개 안의 후보 한 개 */
 struct tg_cand_sample {
     const char *name;
-    uint64_t mem_bytes;     /* 후보 메모리 사용량(anon + file) */
+    uint64_t mem_bytes;     /* 후보 메모리 사용량(anon + file). unread면 쓰지 않는다 */
     uint64_t first_seen_ns; /* tg_target.first_seen_ns */
     bool is_protected;      /* 담을 때 보호이거나 확인하지 못했다. 로그용 */
+    bool unread;            /* cgroup은 있는데 이번에 사용량을 읽지 못했다. 최근 span 안의 기록으로 판단한다 */
 };
 
 struct tg_sample {
@@ -163,7 +164,7 @@ struct tg_sample {
     uint64_t io_full_total_us;   /* /proc/pressure/io full total */
     uint64_t mem_available_bytes;
     uint64_t mem_total_bytes;
-    bool targets_stale; /* 후보 표가 이번 관찰에서 만든 것이 아니다 */
+    bool targets_stale; /* 후보 표가 이번 관찰에서 만든 것이 아니거나, 열지 못한 후보가 있다 */
     const struct tg_cand_sample *cand;
     uint32_t ncand;
 };

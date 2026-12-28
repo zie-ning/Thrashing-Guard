@@ -34,6 +34,8 @@ struct tg_targets {
     struct tg_target t[TG_MAX_TARGETS];
     uint32_t n;
     uint32_t skipped; /* 표가 가득 차서 빠진 후보 수 */
+    uint32_t unopened; /* 이번 스캔에서 열거나 읽지 못해 빠졌을 수 있는 후보 수. 사라진 것은 세지 않는다 */
+    uint64_t incomplete_ns; /* 이번 관찰에서 unopened가 이어지기 시작한 시각. 없으면 0(tg_scanner_incomplete) */
     const char *match; /* 후보로 삼을 이름 패턴(tg_match_name). NULL이면 모두. tg_targets_init이 NULL로 둔다 */
     uint64_t min_bytes;  /* 새로 담을 최소 memory.current. 0이면 크기를 보지 않는다. tg_targets_init이 0으로 둔다 */
     unsigned watch_gen;  /* 몇 번째 관찰에서 만든 표인가(tg_scanner_checked) */
@@ -54,6 +56,9 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep);
  *     보호 상태는 확인 전이므로 TG_PROTECT_UNKNOWN이다(tg_targets_mark가 채운다).
  *   - 표가 가득 차면 옮겨 온 항목 중 min_bytes 미만이면서 가장 작은 것을 빼고 담는다.
  *     그런 항목이 없으면 담지 않고 next->skipped를 늘린다.
+ *   - 살아 있는지 확인하지 못한 항목(사라진 것과 다른 오류)은 그대로 옮긴다. 종료 직전에 다시 확인한다.
+ *   - 새 항목을 열거나 읽지 못하면 담지 않고 next->unopened를 늘린다. 폴더가 아니거나 memory 컨트롤러가
+ *     없거나 그 사이 사라진 것은 후보가 아니므로 세지 않는다.
  *   - next의 이전 내용 중 cur에 없는 항목의 fd는 먼저 닫는다.
  * next와 cur는 서로 다른 표여야 한다. cur가 NULL이면 처음 만드는 것이다.
  * 실패하면 next는 비워지고 새로 연 fd는 닫힌다. cur는 건드리지 않는다.

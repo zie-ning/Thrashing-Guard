@@ -39,6 +39,7 @@ struct tg_engine_stats {
     uint64_t escalations;  /* 하나만 종료한 뒤 같은 cgroup을 통째로 확대한 횟수(dry-run 포함) */
     uint64_t max_pick_ns;  /* 종료 직전에 프로세스 정보(보호 확인 포함)를 읽는 데 걸린 최대 시간 */
     uint64_t sample_errors;
+    uint64_t cand_read_errors; /* 후보의 memory.current를 읽지 못한 횟수(사라진 cgroup은 빼고 센다) */
     uint64_t late_ticks;   /* 예정보다 1틱 이상 늦은 횟수 */
     uint64_t max_delay_ns; /* 예정 시각보다 늦은 최대 시간 */
 };
