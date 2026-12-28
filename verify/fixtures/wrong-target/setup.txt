@@ -1,0 +1,8 @@
+6.8.0-138-generic
+active
+/usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --no-dry-run 
+proc hog 1081 sh adj=-1000 ppid=1
+proc hog 1084 tg-load adj=0 ppid=1081
+proc hog 1085 sleep adj=-1000 ppid=1081
+proc app 913 tg-load adj=0 ppid=1
+proc guard 915 tg-load adj=-1000 ppid=1

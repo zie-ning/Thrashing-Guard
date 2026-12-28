@@ -1,0 +1,8 @@
+끝 hog: 1121(sh) 1123(sleep) 
+끝 app: 930(tg-load) 
+끝 guard: 932(tg-load) 
+데몬 active 재시작 0
+MemAvailable:     368364 kB
+some avg10=0.00 avg60=1.14 avg300=1.25 total=6141267
+full avg10=0.00 avg60=1.10 avg300=1.21 total=5971688
+OOM 없음

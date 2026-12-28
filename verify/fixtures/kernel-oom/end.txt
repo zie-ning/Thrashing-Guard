@@ -1,0 +1,8 @@
+끝 hog: 
+끝 app: 918(tg-load) 
+끝 guard: 920(tg-load) 
+데몬 active 재시작 0
+MemAvailable:     386616 kB
+some avg10=0.00 avg60=0.16 avg300=0.83 total=6175258
+full avg10=0.00 avg60=0.15 avg300=0.80 total=5977865
+[  154.686745] Out of memory: Killed process 1074 (tg-load) total-vm:483368kB, anon-rss:457728kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:932kB oom_score_adj:0
