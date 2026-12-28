@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit 자동 리뷰를 당분간 끈다. 다시 켜려면 이 파일을 지운다.
+reviews:
+  auto_review:
+    enabled: false
+  # 리뷰를 건너뛰었다는 댓글도 남기지 않는다
+  review_status: false
