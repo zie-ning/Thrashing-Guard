@@ -35,6 +35,7 @@ struct tg_scanner {
     atomic_uint watch_gen;   /* 관찰이 시작된 횟수. 표가 이번 관찰에서 만든 것인지 가린다 */
     atomic_uint scans;       /* 성공한 스캔 횟수 (통계) */
     atomic_uint scan_errors; /* 실패한 스캔 횟수 (통계) */
+    atomic_uint open_errors; /* 열거나 읽지 못해 표에 담지 못한 후보 수의 합 (통계) */
     atomic_uint max_scan_us; /* 끝난 스캔 한 번에 걸린 최대 시간 (통계) */
     _Atomic uint64_t min_bytes; /* 표에 새로 담을 최소 memory.current. 메인이 갱신한다 */
     pthread_t thread;
@@ -68,6 +69,13 @@ void tg_scanner_watch(struct tg_scanner *s, bool on);
  * false면 관찰을 시작하며 깨운 스캔이 아직 끝나지 않은 것이므로 종료 대상을 정하지 않는다.
  */
 bool tg_scanner_checked(struct tg_scanner *s, const struct tg_targets *t);
+
+/*
+ * 표 t를 만들 때 열지 못한 후보가 있고, 그런 스캔이 이어진 지 hold_ns가 지나지 않았으면 true.
+ * 원인이 표에 빠져 있을 수 있으므로 종료 대상을 정하지 않는다. hold_ns가 지나면 false다. 계속 열지 못하는
+ * cgroup 하나 때문에 종료가 끝없이 밀리지 않게 하려는 것이다.
+ */
+bool tg_scanner_incomplete(const struct tg_targets *t, uint64_t now_ns, uint64_t hold_ns);
 
 /* 공개된 표를 잡는다. 반드시 tg_scanner_release로 놓아야 한다. */
 const struct tg_targets *tg_scanner_acquire(struct tg_scanner *s);

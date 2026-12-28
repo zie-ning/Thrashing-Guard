@@ -61,6 +61,8 @@ void tg_targets_release(struct tg_targets *t, const struct tg_targets *keep)
     }
     t->n = 0;
     t->skipped = 0;
+    t->unopened = 0;
+    t->incomplete_ns = 0;
     t->watch_gen = 0;
 }
 
@@ -76,7 +78,17 @@ static int open_in_dir(int dfd, const char *name, size_t nlen, const char *file)
     return openat(dfd, path, O_RDONLY | O_CLOEXEC);
 }
 
-/* 이름으로 다시 찾은 cgroup의 memory.current가 표에 보관한 fd와 같은 파일인가 */
+/* 대상이 없다는 뜻의 오류인가(폴더가 아님, memory 컨트롤러가 없음, 지워짐). 그 밖은 일시적일 수 있다 */
+static bool gone_err(int err)
+{
+    return err == ENOENT || err == ENOTDIR || err == ENODEV;
+}
+
+/*
+ * 이름으로 다시 찾은 cgroup의 memory.current가 표에 보관한 fd와 같은 파일인가. 확인하지 못했으면(사라진
+ * 것과 다른 오류) 같다고 본다. 다르다고 보면 유예가 처음부터 다시 시작되어 원인의 종료가 밀린다. 다른
+ * cgroup이었더라도 종료 직전에 다시 확인하므로(tg_kill_cgroup_checked) 잘못 종료하지 않는다.
+ */
 static bool same_cgroup(int dfd, const char *name, size_t nlen, const struct tg_target *old)
 {
     char path[TG_TARGET_NAME_CAP + 24];
@@ -87,19 +99,20 @@ static bool same_cgroup(int dfd, const char *name, size_t nlen, const struct tg_
     memcpy(path, name, nlen);
     memcpy(path + nlen, "/memory.current", flen + 1);
     if (fstatat(dfd, path, &a, AT_SYMLINK_NOFOLLOW) != 0)
-        return false;
+        return !gone_err(errno);
     if (fstat(old->current_fd, &b) != 0)
         return false;
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
-/* memory.current를 읽는다. 읽지 못하면 false */
-static bool read_current(int fd, uint64_t *bytes)
+/* memory.current를 읽는다. 성공하면 0, 실패하면 음수 errno */
+static int read_current(int fd, uint64_t *bytes)
 {
     char buf[32];
     size_t len = 0;
+    int rc = tg_read_fd(fd, buf, sizeof(buf), &len);
 
-    return tg_read_fd(fd, buf, sizeof(buf), &len) == 0 && tg_parse_u64(buf, len, bytes) == 0;
+    return rc != 0 ? rc : tg_parse_u64(buf, len, bytes);
 }
 
 /*
@@ -113,11 +126,15 @@ static int find_small(const struct tg_targets *next, const struct tg_targets *cu
 
     for (uint32_t i = 0; i < next->n; i++) {
         uint64_t bytes = 0;
+        int rc;
 
         if (!live_in(cur, &next->t[i]))
             continue;
-        if (!read_current(next->t[i].current_fd, &bytes))
-            bytes = 0; /* 읽지 못하는 항목(사라지는 중)은 먼저 뺀다 */
+        rc = read_current(next->t[i].current_fd, &bytes);
+        if (rc == -ENODEV)
+            bytes = 0; /* 사라지는 중인 항목은 먼저 뺀다 */
+        else if (rc != 0)
+            continue; /* 크기를 모르는 항목은 빼지 않는다. 원인일 수 있다 */
         if (bytes < least) {
             least = bytes;
             found = (int)i;
@@ -145,12 +162,21 @@ static void add_entry(struct tg_targets *next, const struct tg_targets *cur, int
         return; /* 직전 표에서 옮겨 온 후보다 */
 
     fd = open_in_dir(dfd, name, nlen, "memory.current");
-    if (fd < 0)
-        return; /* 디렉터리가 아니거나 memory 컨트롤러가 없다 */
-    /* 종료 자격에 못 미치는 크기는 담지 않는다. 커지면 다음 스캔에서 담는다 */
-    if (next->min_bytes > 0 && (!read_current(fd, &bytes) || bytes < next->min_bytes)) {
-        close(fd);
+    if (fd < 0) {
+        if (!gone_err(errno))
+            next->unopened++;
         return;
+    }
+    /* 종료 자격에 못 미치는 크기는 담지 않는다. 커지면 다음 스캔에서 담는다 */
+    if (next->min_bytes > 0) {
+        int rc = read_current(fd, &bytes);
+
+        if (rc != 0 && rc != -ENODEV)
+            next->unopened++;
+        if (rc != 0 || bytes < next->min_bytes) {
+            close(fd);
+            return;
+        }
     }
     if (next->n >= TG_MAX_TARGETS) {
         slot = find_small(next, cur);

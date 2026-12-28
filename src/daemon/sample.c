@@ -99,17 +99,18 @@ int tg_sample_collect(struct tg_reader *r, const struct tg_targets *t, uint64_t 
         return -EINVAL;
 
     for (uint32_t i = 0; i < t->n && n < TG_MAX_TARGETS; i++) {
-        uint64_t bytes;
+        uint64_t bytes = 0;
 
         rc = tg_read_fd(t->t[i].current_fd, r->buf, 64, &len);
         if (rc == 0)
             rc = tg_parse_u64(r->buf, len, &bytes);
-        if (rc != 0) {
+        if (rc == -ENODEV)
+            continue; /* cgroup이 지워졌다. 다음 스캔에서 표에서도 빠진다 */
+        if (rc != 0)
             out->read_failed++;
-            continue;
-        }
         out->cand[n].name = t->t[i].name;
-        out->cand[n].mem_bytes = bytes;
+        out->cand[n].mem_bytes = rc == 0 ? bytes : 0;
+        out->cand[n].unread = rc != 0;
         out->cand[n].first_seen_ns = t->t[i].first_seen_ns;
         out->cand[n].is_protected = t->t[i].protect != 0; /* 확인하지 못한 것도 포함한다. 로그용 */
         n++;

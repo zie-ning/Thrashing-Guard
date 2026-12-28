@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "engine.h"
+#include "fault.h"
 #include "loop.h"
 #include "mono.h"
 #include "protect.h"
@@ -356,7 +357,7 @@ static void test_sample_collect(void)
     }
     tg_scanner_release(&sc);
 
-    /* 읽을 수 없는 후보는 그 후보만 빠진다 */
+    /* 읽을 수 없는 후보는 빼지 않고 unread로 넘긴다 */
     set_current("B", 0);
     {
         char p[256];
@@ -366,8 +367,10 @@ static void test_sample_collect(void)
     }
     t = tg_scanner_acquire(&sc);
     TG_CHECK(tg_sample_collect(&r, t, 6, &sb) == 0);
-    TG_CHECK_EQ_U64(sb.s.ncand, 1);
+    TG_CHECK_EQ_U64(sb.s.ncand, 2);
     TG_CHECK_EQ_U64(sb.read_failed, 1);
+    for (uint32_t i = 0; i < sb.s.ncand; i++)
+        TG_CHECK(sb.cand[i].unread == (strcmp(sb.cand[i].name, "B") == 0));
     tg_scanner_release(&sc);
 
     /* 시스템 값이 이상하면 실패한다 */
@@ -487,6 +490,115 @@ static void test_kill_failure_keeps_policy(void)
     TG_CHECK(strcmp(a, "1") == 0);
     env_down();
     TG_CHECK(strstr(logbuf, "judge kill cand=A dry_run=0 result=-95") != NULL); /* -ENOTSUP */
+}
+
+/* 후보 name의 memory.current 읽기를 err로 실패시킨다. err가 0이면 다시 성공하게 한다 */
+static void fail_reads(const char *name, int err)
+{
+    const struct tg_target *t = tg_targets_find(tg_scanner_acquire(&sc), name);
+
+    TG_CHECK(t != NULL);
+    if (err != 0 && t != NULL)
+        fault_on(FAULT_PREAD, t->current_fd, NULL, err);
+    else
+        fault_off();
+    tg_scanner_release(&sc);
+}
+
+static void check_killed(bool a_killed, bool b_killed)
+{
+    char a[8];
+    char b[8];
+
+    read_kill("A", a, sizeof(a));
+    read_kill("B", b, sizeof(b));
+    TG_CHECK(strcmp(a, a_killed ? "1" : "") == 0);
+    TG_CHECK(strcmp(b, b_killed ? "1" : "") == 0);
+}
+
+/* 원인 A(400 MiB)를 한 틱 못 읽어도 무고한 B(300 MiB)를 대신 종료하지 않는다. 종료가 늦어지지도 않는다 */
+static void test_read_failure_keeps_culprit(void)
+{
+    for (int at = 0; at < 5; at++) {
+        env_up_with(false);
+        set_current("B", MIB(300));
+        trigger();
+        for (int i = 0; i < 5; i++) {
+            fail_reads("A", i == at ? ENOMEM : 0);
+            ticks(1, FULL60_US);
+        }
+        fail_reads("A", 0);
+        TG_CHECK_EQ_U64(eng.st.kills, 1);
+        TG_CHECK_EQ_U64(eng.st.cand_read_errors, 1);
+        check_killed(true, false);
+        env_down();
+    }
+}
+
+/* 윈도보다 오래 못 읽으면 판단할 기록이 없으므로 후보에서 빠진다. 다음 후보로 넘어가 종료가 끝없이 밀리지 않는다 */
+static void test_long_read_failure_moves_on(void)
+{
+    env_up_with(false);
+    set_current("B", MIB(300));
+    set_avail_kib(600 * 1024); /* 기록이 낡을 때까지는 종료하지 않게 한다 */
+    trigger();
+    ticks(5, FULL60_US);
+    fail_reads("A", EIO);
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    set_avail_kib(50 * 1024);
+    ticks(1, FULL60_US);
+    fail_reads("A", 0);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    check_killed(false, true);
+    env_down();
+}
+
+/* cgroup이 사라진 것(ENODEV)이면 옛 기록으로 붙잡지 않고 바로 뺀다 */
+static void test_gone_candidate_is_dropped(void)
+{
+    env_up_with(false);
+    set_current("B", MIB(300));
+    trigger();
+    ticks(3, FULL60_US);
+    fail_reads("A", ENODEV);
+    ticks(2, FULL60_US);
+    fail_reads("A", 0);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    TG_CHECK_EQ_U64(eng.st.cand_read_errors, 0);
+    check_killed(false, true);
+    env_down();
+}
+
+/*
+ * 스캔이 원인 A를 열지 못했다. A가 표에 없다고 해서 바로 B를 종료하지 않는다. 다만 윈도 길이만큼
+ * 기다려도 열리지 않으면 표에 있는 후보로 판단한다(종료가 끝없이 밀리지 않게).
+ */
+static void test_scan_open_failure_holds_then_moves_on(void)
+{
+    uint64_t since;
+
+    env_up_with(false);
+    set_current("B", MIB(300));
+    fault_on(FAULT_OPENAT, -1, "A/memory.current", ENOMEM);
+    trigger();
+    fault_off();
+    /*
+     * 보류는 스캔 스레드가 실제 시계로 적은 시각부터 센다. 스캔이 늦게 시작돼도 결과가 같도록
+     * 여섯 번째 틱이 만료 시각에 오게 맞춘다. 다섯 번째 틱은 보류가 없으면 종료했을 때다.
+     */
+    since = tg_scanner_acquire(&sc)->incomplete_ns;
+    tg_scanner_release(&sc);
+    TG_CHECK(since != 0);
+    now_ns = since + cfg.sustain_sec * 1000000000ull - 5 * TICK_NS;
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    check_killed(false, false);
+    ticks(1, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    check_killed(false, true);
+    env_down();
+    TG_CHECK(strstr(logbuf, "judge skip reason=targets_stale") != NULL);
 }
 
 static void test_mem_available_guard(void)
@@ -1226,6 +1338,10 @@ int main(void)
     TG_RUN(test_dry_run_kill);
     TG_RUN(test_real_kill);
     TG_RUN(test_kill_failure_keeps_policy);
+    TG_RUN(test_read_failure_keeps_culprit);
+    TG_RUN(test_long_read_failure_moves_on);
+    TG_RUN(test_gone_candidate_is_dropped);
+    TG_RUN(test_scan_open_failure_holds_then_moves_on);
     TG_RUN(test_mem_available_guard);
     TG_RUN(test_growth_is_chosen);
     TG_RUN(test_targets_full_is_reported);

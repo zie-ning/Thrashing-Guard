@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "fault.h"
 #include "protect.h"
 #include "scanner.h"
 #include "targets.h"
@@ -80,6 +81,7 @@ static void test_rebuild_basic(void)
     TG_CHECK(tg_targets_rebuild(&x, NULL, root, 777) == 0);
     TG_CHECK_EQ_U64(x.n, 2);
     TG_CHECK_EQ_U64(x.skipped, 0);
+    TG_CHECK_EQ_U64(x.unopened, 0); /* 후보가 아닌 것(c, f)은 열지 못한 것으로 세지 않는다 */
     a = tg_targets_find(&x, "a");
     TG_CHECK(a != NULL);
     TG_CHECK(tg_targets_find(&x, "b") != NULL);
@@ -206,6 +208,68 @@ static void test_recreated_cgroup_is_new_entry(void)
     rm_cg("a");
     snprintf(p, sizeof(p), "%s/a", root);
     rmdir(p);
+}
+
+/* 같은 cgroup인지 잠깐 확인하지 못한 것이면 유예를 다시 시작하지 않는다. 사라진 것이면 뺀다 */
+static void test_identity_failure_keeps_entry(void)
+{
+    struct tg_targets x;
+    struct tg_targets y;
+    const struct tg_target *e;
+    int fd;
+
+    mk_cg("a", true);
+    tg_targets_init(&x);
+    tg_targets_init(&y);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 100) == 0);
+    fd = tg_targets_find(&x, "a")->current_fd;
+
+    fault_on(FAULT_FSTATAT, -1, "a/memory.current", ENOMEM);
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 500) == 0);
+    fault_off();
+    TG_CHECK_EQ_U64(y.n, 1);
+    e = tg_targets_find(&y, "a");
+    TG_CHECK(e != NULL && e->current_fd == fd);
+    TG_CHECK(e != NULL && e->first_seen_ns == 100);
+
+    rm_cg("a");
+    TG_CHECK(tg_targets_rebuild(&x, &y, root, 900) == 0);
+    TG_CHECK_EQ_U64(x.n, 0);
+    tg_targets_release(&y, &x);
+    tg_targets_release(&x, NULL);
+}
+
+/* 새 후보를 열지 못하면 세고, 다음 스캔에서 열리면 담는다 */
+static void test_open_failure_is_counted(void)
+{
+    static const int errs[] = {ENOMEM, EMFILE, EIO, ENOENT, ENODEV};
+    struct tg_targets x;
+    struct tg_targets y;
+
+    mk_cg("a", true);
+    mk_cg("b", true);
+    tg_targets_init(&x);
+    tg_targets_init(&y);
+    for (size_t i = 0; i < sizeof(errs) / sizeof(errs[0]); i++) {
+        fault_on(FAULT_OPENAT, -1, "a/memory.current", errs[i]);
+        TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
+        fault_off();
+        TG_CHECK_EQ_U64(x.n, 1);
+        TG_CHECK(tg_targets_find(&x, "b") != NULL);
+        TG_CHECK_EQ_U64(x.unopened, i < 3 ? 1 : 0); /* 뒤의 둘은 사라진 것이다 */
+        tg_targets_release(&x, NULL);
+    }
+
+    fault_on(FAULT_OPENAT, -1, "a/memory.current", ENOMEM);
+    TG_CHECK(tg_targets_rebuild(&x, NULL, root, 1) == 0);
+    fault_off();
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
+    TG_CHECK_EQ_U64(y.n, 2);
+    TG_CHECK_EQ_U64(y.unopened, 0);
+    tg_targets_release(&x, &y);
+    tg_targets_release(&y, NULL);
+    rm_cg("a");
+    rm_cg("b");
 }
 
 static void test_match_filters_candidates(void)
@@ -356,10 +420,32 @@ static void test_full_table_drops_small(void)
     TG_CHECK_EQ_U64(x.n, TG_MAX_TARGETS);
     small_fd = tg_targets_find(&x, "c07")->current_fd;
 
+    /* 크기를 읽지 못한 새 후보는 담지 않고 센다 */
+    mk_cg("new", true);
+    write_current("new", 0);
+    {
+        char p[256];
+        int fd;
+
+        snprintf(p, sizeof(p), "%s/new/memory.current", root);
+        fd = open(p, O_WRONLY | O_TRUNC); /* 빈 파일이라 숫자로 읽을 수 없다 */
+        TG_CHECK(fd >= 0);
+        close(fd);
+    }
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
+    TG_CHECK(tg_targets_find(&y, "new") == NULL);
+    TG_CHECK_EQ_U64(y.unopened, 1);
+
+    /* 크기를 모르는 기존 후보는 원인일 수 있으므로 빼지 않는다 */
+    write_current("new", 500);
+    fault_on(FAULT_PREAD, small_fd, NULL, EIO);
+    TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
+    fault_off();
+    TG_CHECK(tg_targets_find(&y, "c07") != NULL);
+    TG_CHECK_EQ_U64(y.skipped, 1);
+
     /* c07이 작아지고 새 큰 후보가 생기면 c07을 빼고 담는다 */
     write_current("c07", 10);
-    mk_cg("new", true);
-    write_current("new", 500);
     TG_CHECK(tg_targets_rebuild(&y, &x, root, 2) == 0);
     TG_CHECK_EQ_U64(y.n, TG_MAX_TARGETS);
     TG_CHECK_EQ_U64(y.skipped, 0);
@@ -600,6 +686,54 @@ static void test_scanner_parent_recreated(void)
     rm_cg("a");
 }
 
+static uint64_t incomplete_since(struct tg_scanner *s)
+{
+    uint64_t v = tg_scanner_acquire(s)->incomplete_ns;
+
+    tg_scanner_release(s);
+    return v;
+}
+
+/* 열지 못하는 스캔이 이어지면 처음 시각을 유지해 기다림에 끝이 있고, 열리거나 새 관찰이면 새로 센다 */
+static void test_scanner_incomplete_since(void)
+{
+    static struct tg_scanner s;
+    struct tg_targets t;
+    uint64_t first;
+    uint64_t second;
+
+    mk_cg("a", true);
+    TG_CHECK(tg_scanner_start(&s, root, NULL, 0, 10) == 0);
+    fault_on(FAULT_OPENAT, -1, "a/memory.current", ENOMEM);
+    tg_scanner_watch(&s, true);
+    TG_CHECK(wait_scans(&s, 1));
+    first = incomplete_since(&s);
+    TG_CHECK(first != 0);
+    TG_CHECK(wait_scans(&s, 4));
+    TG_CHECK_EQ_U64(incomplete_since(&s), first);
+    TG_CHECK(atomic_load(&s.open_errors) >= 4);
+
+    tg_scanner_watch(&s, false);
+    tg_scanner_watch(&s, true); /* 새 관찰 */
+    for (int i = 0; i < 150 && incomplete_since(&s) == first; i++)
+        usleep(20000);
+    second = incomplete_since(&s);
+    TG_CHECK(second > first);
+
+    fault_off();
+    TG_CHECK(wait_for(&s, "a", true));
+    TG_CHECK_EQ_U64(incomplete_since(&s), 0);
+    tg_scanner_stop(&s);
+    rm_cg("a");
+
+    tg_targets_init(&t);
+    TG_CHECK(!tg_scanner_incomplete(&t, 100, 50));
+    t.incomplete_ns = 100;
+    TG_CHECK(tg_scanner_incomplete(&t, 90, 50)); /* 틱 시각을 잰 뒤에 스캔이 시작됐다 */
+    TG_CHECK(tg_scanner_incomplete(&t, 149, 50));
+    TG_CHECK(!tg_scanner_incomplete(&t, 150, 50));
+}
+
 static void test_scanner_start_failure(void)
 {
     struct tg_scanner s;
@@ -631,6 +765,8 @@ int main(void)
     TG_RUN(test_rebuild_reuse_and_remove);
     TG_RUN(test_rebuild_failure_keeps_cur);
     TG_RUN(test_recreated_cgroup_is_new_entry);
+    TG_RUN(test_identity_failure_keeps_entry);
+    TG_RUN(test_open_failure_is_counted);
     TG_RUN(test_match_filters_candidates);
     TG_RUN(test_overflow);
     TG_RUN(test_size_filter);
@@ -641,6 +777,7 @@ int main(void)
     TG_RUN(test_scanner_sleeps_until_needed);
     TG_RUN(test_scanner_watch_is_immediate);
     TG_RUN(test_scanner_parent_recreated);
+    TG_RUN(test_scanner_incomplete_since);
     TG_RUN(test_scanner_start_failure);
 
     rmdir(root);

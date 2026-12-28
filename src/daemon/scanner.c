@@ -52,6 +52,13 @@ static void scan_once(struct tg_scanner *s, int cur)
 
     if (rc == 0) {
         s->tbl[nxt].watch_gen = gen;
+        if (s->tbl[nxt].unopened > 0) {
+            /* 이번 관찰의 직전 스캔도 그랬으면 처음 시각을 이어받는다. 매번 새로 세면 끝없이 기다리게 된다 */
+            bool same = s->tbl[cur].incomplete_ns != 0 && s->tbl[cur].watch_gen == gen;
+
+            s->tbl[nxt].incomplete_ns = same ? s->tbl[cur].incomplete_ns : start;
+            atomic_fetch_add(&s->open_errors, s->tbl[nxt].unopened);
+        }
         atomic_store(&s->current, nxt);
         atomic_fetch_add(&s->scans, 1);
     } else {
@@ -152,6 +159,7 @@ int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match
     atomic_init(&s->stop, false);
     atomic_init(&s->scans, 0);
     atomic_init(&s->scan_errors, 0);
+    atomic_init(&s->open_errors, 0);
     atomic_init(&s->watching, false);
     atomic_init(&s->watch_gen, 0);
     atomic_init(&s->max_scan_us, 0);
@@ -205,6 +213,11 @@ void tg_scanner_watch(struct tg_scanner *s, bool on)
 bool tg_scanner_checked(struct tg_scanner *s, const struct tg_targets *t)
 {
     return t->watch_gen == atomic_load(&s->watch_gen);
+}
+
+bool tg_scanner_incomplete(const struct tg_targets *t, uint64_t now_ns, uint64_t hold_ns)
+{
+    return t->incomplete_ns != 0 && (now_ns < t->incomplete_ns || now_ns - t->incomplete_ns < hold_ns);
 }
 
 const struct tg_targets *tg_scanner_acquire(struct tg_scanner *s)
