@@ -55,7 +55,7 @@ TESTS := $(TBUILD)/test_procfs $(TBUILD)/test_fmt $(TBUILD)/test_cgscan \
 HDRS := $(wildcard src/common/*.h src/daemon/*.h)
 
 # 시스템 호출 실패를 넣는 테스트(tests/fault.h)는 링커가 호출을 가로채게 한다. 데몬 빌드에는 영향이 없다.
-%/test_engine %/test_targets: TEST_LDFLAGS := -Wl,--wrap=pread,--wrap=openat,--wrap=fstatat
+%/test_engine %/test_targets: TEST_LDFLAGS := -Wl,--wrap=pread,--wrap=openat,--wrap=fstatat,--wrap=tg_pidfd_signal
 
 # 데몬 소스는 새니타이저마다 한 번만 컴파일해 모든 테스트가 함께 링크한다.
 TEST_OBJ := $(patsubst %.c,$(TBUILD)/obj/%.o,$(COMMON_SRC) $(DAEMON_LIB_SRC))

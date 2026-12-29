@@ -338,6 +338,38 @@ static void test_write_error(void)
     TG_CHECK(strstr(c.buf, "로그 쓰기 실패 1회") != NULL);
 }
 
+/* 디스크가 가득 차 쓰기가 연달아 실패해도(알림 줄까지 실패) 버림과 실패 횟수를 잃지 않고 복구 뒤 알린다 */
+static void test_repeated_write_error_keeps_counts(void)
+{
+    struct tg_log l;
+    struct col c;
+
+    col_init(&c);
+    atomic_store(&c.gate, 0);
+    c.fail_remaining = 2;
+    c.fail_errno = ENOSPC;
+    TG_CHECK(open_log(&l, &c, 4, false) == 0);
+
+    TG_CHECK(put(&l, TG_LOG_INFO, "lost", 1));
+    TG_CHECK(wait_ge(&c.calls, 1)); /* 첫 줄은 이미 꺼내져 sink에서 막혀 있다 */
+    for (uint64_t i = 1; i <= 4; i++)
+        TG_CHECK(put(&l, TG_LOG_INFO, "fill", i));
+    TG_CHECK(!put(&l, TG_LOG_INFO, "over", 1));
+    TG_CHECK(!put(&l, TG_LOG_INFO, "over", 2));
+
+    /* 첫 줄과, 버림·실패 알림이 든 다음 모음이 모두 실패한다 */
+    atomic_store(&c.gate, 1);
+    TG_CHECK(wait_ge(&l.write_errors, 2));
+    TG_CHECK(put(&l, TG_LOG_INFO, "kept", 1));
+    tg_log_stop(&l);
+
+    TG_CHECK(strstr(c.buf, "kept=1") != NULL);
+    TG_CHECK(strstr(c.buf, "로그 2건 버림") != NULL);
+    TG_CHECK(strstr(c.buf, "로그 쓰기 실패 2회") != NULL);
+    TG_CHECK_EQ_U64(atomic_load(&l.dropped), 0);
+    TG_CHECK_EQ_U64(atomic_load(&l.write_errors), 0);
+}
+
 static void test_batching(void)
 {
     struct tg_log l;
@@ -631,6 +663,7 @@ int main(void)
     TG_RUN(test_full_and_dropped);
     TG_RUN(test_reuse_after_drain);
     TG_RUN(test_write_error);
+    TG_RUN(test_repeated_write_error_keeps_counts);
     TG_RUN(test_batching);
     TG_RUN(test_stress_order_and_accounting);
     TG_RUN(test_stress_slow_consumer);

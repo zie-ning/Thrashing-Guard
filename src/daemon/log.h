@@ -63,8 +63,8 @@ struct tg_log {
 
     _Atomic uint64_t head;         /* 지금까지 쓴 줄 수. 생산자만 쓴다 */
     _Atomic uint64_t tail;         /* 지금까지 꺼낸 줄 수. 소비자만 쓴다 */
-    _Atomic uint64_t dropped;      /* 가득 차서 버린 줄 수. 생산자가 올리고 소비자가 0으로 되돌린다 */
-    _Atomic uint64_t write_errors; /* 출력 대상 쓰기 실패 횟수 */
+    _Atomic uint64_t dropped;      /* 가득 차서 버린 줄 수. 생산자가 올리고 소비자가 알린 만큼 뺀다 */
+    _Atomic uint64_t write_errors; /* 출력 대상 쓰기 실패 횟수. 알린 만큼 뺀다 */
     atomic_bool stop;
 
     int efd; /* 소비자를 깨우는 eventfd */

@@ -571,6 +571,38 @@ static void test_gone_candidate_is_dropped(void)
 }
 
 /*
+ * 종료를 결정한 순간 원인 A의 cgroup이 사라졌다(열어 둔 fd로는 아직 읽힌다). 메모리가 이미 풀렸을 수
+ * 있으므로 B를 대신 종료하지 않고, 정책에도 세지 않는다. 다음 관찰에서도 스래싱이면 B를 종료한다.
+ */
+static void test_cgroup_gone_at_kill(void)
+{
+    char cmd[256];
+    char b[8];
+
+    env_up_with(false);
+    set_current("B", MIB(300));
+    trigger();
+    ticks(4, FULL60_US);
+    snprintf(cmd, sizeof(cmd), "rm -r %s/A", parent);
+    TG_CHECK(system(cmd) == 0);
+    ticks(1, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kill_errors, 1);
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    TG_CHECK_EQ_U64(eng.policy.count, 0);
+    TG_CHECK(!tg_engine_watching(&eng));
+    read_kill("B", b, sizeof(b));
+    TG_CHECK(strcmp(b, "") == 0);
+
+    trigger();
+    ticks(5, FULL60_US);
+    TG_CHECK_EQ_U64(eng.st.kills, 1);
+    read_kill("B", b, sizeof(b));
+    TG_CHECK(strcmp(b, "1") == 0);
+    env_down();
+    TG_CHECK(strstr(logbuf, "judge kill cand=A dry_run=0 result=-2") != NULL); /* -ENOENT */
+}
+
+/*
  * 스캔이 원인 A를 열지 못했다. A가 표에 없다고 해서 바로 B를 종료하지 않는다. 다만 윈도 길이만큼
  * 기다려도 열리지 않으면 표에 있는 후보로 판단한다(종료가 끝없이 밀리지 않게).
  */
@@ -1136,6 +1168,42 @@ static void test_process_kill_then_escalate(void)
     reap(main_pid);
 }
 
+/*
+ * 원인 프로세스를 고른 뒤 신호를 보내기 전에 그 프로세스가 스스로 끝났다. 메모리가 이미 풀렸을 수 있으므로
+ * 바로 통째로 종료하지 않고 확인 구간에서 지켜본다. 압력이 풀리면 아무것도 종료하지 않는다.
+ */
+static void test_process_gone_at_kill(void)
+{
+    pid_t main_pid = spawn_sleeper();
+    pid_t big = spawn_sleeper();
+    char a[8];
+
+    env_up_with(false);
+    setup_workers(main_pid, big, 300000, 0, 0);
+    trigger();
+    fault_on(FAULT_SIGNAL, -1, NULL, ESRCH);
+    ticks(5, FULL60_US);
+    fault_off();
+    TG_CHECK(eng.confirm.active);
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    TG_CHECK_EQ_U64(eng.st.kill_errors, 0);
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "") == 0);
+
+    ticks(5, 0);
+    TG_CHECK(!eng.confirm.active);
+    TG_CHECK(!tg_engine_watching(&eng));
+    TG_CHECK_EQ_U64(eng.st.kills, 0);
+    read_kill("A", a, sizeof(a));
+    TG_CHECK(strcmp(a, "") == 0);
+    TG_CHECK(alive(main_pid));
+    env_down();
+    TG_CHECK(strstr(logbuf, "judge kill cand=A dry_run=0 result=-3 scope=process") != NULL); /* -ESRCH */
+    TG_CHECK(strstr(logbuf, "judge confirm cand=A outcome=calm") != NULL);
+    reap(big);
+    reap(main_pid);
+}
+
 /* 하나만 죽여서 풀리면 확인 구간이 진정으로 끝나고, 종료 시각으로 1회 기록한다 */
 static void test_process_kill_then_calm(void)
 {
@@ -1341,6 +1409,7 @@ int main(void)
     TG_RUN(test_read_failure_keeps_culprit);
     TG_RUN(test_long_read_failure_moves_on);
     TG_RUN(test_gone_candidate_is_dropped);
+    TG_RUN(test_cgroup_gone_at_kill);
     TG_RUN(test_scan_open_failure_holds_then_moves_on);
     TG_RUN(test_mem_available_guard);
     TG_RUN(test_growth_is_chosen);
@@ -1359,6 +1428,7 @@ int main(void)
     TG_RUN(test_process_no_escalate_unknown_instance);
     TG_RUN(test_process_no_escalate_after_protected_seen);
     TG_RUN(test_process_kill_then_calm);
+    TG_RUN(test_process_gone_at_kill);
     TG_RUN(test_process_not_dominant_kills_whole);
     TG_RUN(test_process_dry_run);
     TG_RUN(test_scope_cgroup);

@@ -157,13 +157,18 @@ static size_t format_line(const struct tg_log *l, const struct tg_log_slot *s, c
     return (size_t)(p - out);
 }
 
-static void flush(struct tg_log *l, char *out, size_t *used)
+/* 모음을 내보내고 비운다. 쓰지 못했으면 세고 false. */
+static bool flush(struct tg_log *l, char *out, size_t *used)
 {
+    bool ok;
+
     if (*used == 0)
-        return;
-    if (l->sink(l->sink_ctx, out, *used) != 0)
+        return true;
+    ok = l->sink(l->sink_ctx, out, *used) == 0;
+    if (!ok)
         atomic_fetch_add_explicit(&l->write_errors, 1, memory_order_relaxed);
     *used = 0;
+    return ok;
 }
 
 /* 링버퍼를 완전히 비워 모음 버퍼에 이어 붙인다. 모음 버퍼가 차면 중간에 내보낸다. */
@@ -185,7 +190,7 @@ static void drain(struct tg_log *l, char *out, size_t *used)
     }
 }
 
-/* "로그 N건 버림" 같은 소비자가 직접 만드는 알림 줄 */
+/* "로그 N건 버림" 같은 소비자가 직접 만드는 알림 줄. 모음에 한 줄 자리가 있어야 한다. */
 static void notice(struct tg_log *l, char *out, size_t *used, const char *pre, uint64_t n,
                    const char *post)
 {
@@ -200,20 +205,31 @@ static void notice(struct tg_log *l, char *out, size_t *used, const char *pre, u
     tg_buf_u64(&b, n);
     tg_buf_str(&b, post);
     s.len = (uint16_t)b.len;
-    if (*used + TG_LOG_LINE_MAX > TG_LOG_BATCH_BYTES)
-        flush(l, out, used);
     *used += format_line(l, &s, out + *used);
 }
 
-static void report_counters(struct tg_log *l, char *out, size_t *used)
+/*
+ * 남은 모음에 버림과 쓰기 실패 알림을 붙여 내보낸다. 알림까지 쓴 뒤에만 그 수를 뺀다.
+ * 쓰지 못하면 그대로 두어 다음 알림에 합친다.
+ */
+static void flush_with_counters(struct tg_log *l, char *out, size_t *used)
 {
-    uint64_t n = atomic_exchange_explicit(&l->dropped, 0, memory_order_relaxed);
+    uint64_t dropped;
+    uint64_t errors;
 
-    if (n > 0)
-        notice(l, out, used, "로그 ", n, "건 버림");
-    n = atomic_exchange_explicit(&l->write_errors, 0, memory_order_relaxed);
-    if (n > 0)
-        notice(l, out, used, "로그 쓰기 실패 ", n, "회");
+    /* 두 알림이 마지막 한 번의 쓰기에 함께 들어가도록 자리를 먼저 만든다 */
+    if (*used + 2 * TG_LOG_LINE_MAX > TG_LOG_BATCH_BYTES)
+        flush(l, out, used);
+    dropped = atomic_load_explicit(&l->dropped, memory_order_relaxed);
+    errors = atomic_load_explicit(&l->write_errors, memory_order_relaxed);
+    if (dropped > 0)
+        notice(l, out, used, "로그 ", dropped, "건 버림");
+    if (errors > 0)
+        notice(l, out, used, "로그 쓰기 실패 ", errors, "회");
+    if (!flush(l, out, used))
+        return;
+    atomic_fetch_sub_explicit(&l->dropped, dropped, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&l->write_errors, errors, memory_order_relaxed);
 }
 
 static void *writer_main(void *arg)
@@ -243,8 +259,7 @@ static void *writer_main(void *arg)
         stopping = atomic_load_explicit(&l->stop, memory_order_acquire);
         /* 규칙 2: 카운터 값이 아니라 버퍼를 직접 확인해 빌 때까지 비운다. */
         drain(l, out, &used);
-        report_counters(l, out, &used);
-        flush(l, out, &used);
+        flush_with_counters(l, out, &used);
         if (stopping || r < 0)
             break; /* r < 0은 예상 밖의 오류다. 바쁜 반복을 피하려고 끝낸다 */
     }
