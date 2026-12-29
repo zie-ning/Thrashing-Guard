@@ -1,6 +1,6 @@
 #!/bin/bash
 # VM에서 스래싱을 한 번 일으키고 기록을 모은다. 합격인지는 정하지 않는다(judge.py가 한다).
-# 시나리오와 기준은 docs/validation/harness.md 4절에 있다. WSL에서 실행한다.
+# 시나리오와 기준은 docs/validation/harness.md 4절에 있다. CI와 WSL에서 실행한다.
 #
 #   사용법: verify/run.sh <whole|mixed> [옵션]
 #     --ref REF        검증할 커밋 (기본 HEAD). 커밋하지 않은 변경은 들어가지 않는다

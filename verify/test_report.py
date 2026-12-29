@@ -20,7 +20,6 @@ class Flow(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
-        self.history = os.path.join(self.dir, "history.jsonl")
 
     def verify(self, whole="P", mixed="P"):
         """whole, mixed: 실행할 때마다 차례로 나올 결과. (판정, 실행 목록, 댓글)을 돌려준다."""
@@ -40,15 +39,11 @@ class Flow(unittest.TestCase):
                     f.write("\nMemTotal:  984620 kB\n")
             return True
 
-        out = tempfile.mkdtemp(dir=self.dir)
-        verdict = R.verify(R.Session(7, HEAD, BASE, out, self.history, run), HEAD)
+        results = {}
+        for name in R.SCENARIOS:  # CI에서는 시나리오마다 다른 서버에서 돈다
+            results[name] = R.Session(HEAD, BASE, tempfile.mkdtemp(dir=self.dir), run).scenario(name)
         self.assertEqual(plan, {"whole": [], "mixed": []}, "정한 횟수만큼 돌리지 않았다")
-        with open(os.path.join(out, "comment.md"), encoding="utf-8") as f:
-            return verdict, calls, f.read()
-
-    def lines(self):
-        with open(self.history, encoding="utf-8") as f:
-            return [json.loads(x) for x in f]
+        return R.overall([r[0]["verdict"] for r in results.values()]), calls, R.comment(HEAD, results)
 
     def test_pass(self):
         verdict, calls, text = self.verify()
@@ -56,7 +51,6 @@ class Flow(unittest.TestCase):
         self.assertIn("**VM 검증: 합격** (커밋 `aaaaaaa`, 추가 실행 0회)", text)
         self.assertIn("| 메모리(유휴 / 스래싱 / 종료 후) | 1456 / 1456 / 1456 kB | 1456 / 1456 / 1456 kB |", text)
         self.assertNotIn("합격선", text)
-        self.assertNotIn("지난 합격", text)
 
     def test_invalid_once(self):
         verdict, calls, text = self.verify(whole="IP")
@@ -93,18 +87,16 @@ class Flow(unittest.TestCase):
         verdict, calls, _ = self.verify(whole="IFFP")
         self.assertEqual((verdict, len(calls)), (J.FAIL, 5))
 
-    def test_history_keeps_everything(self):
-        self.verify(whole="FPP")
-        self.assertEqual([(r["scenario"], r["side"], r["verdict"]) for r in self.lines()],
-                         [("whole", "pr", J.FAIL), ("whole", "pr", J.PASS), ("whole", "main", J.PASS), ("mixed", "pr", J.PASS)])
-
-    def test_range(self):
-        for _ in range(R.RANGE_MIN):
-            self.assertNotIn("지난 합격", self.verify()[2])
-        text = self.verify()[2]
-        self.assertIn("| | `whole` | 지난 합격 5회 | `mixed` | 지난 합격 5회 |".replace("| |", "|  |"), text)
-        # 도구가 바뀌면 이전 기록과 비교하지 않는다
-        self.assertEqual(R.past_passes(self.history, "whole", "다른 도구"), [])
+    def test_lost_result(self):
+        """작업 하나가 죽어 결과가 없으면 합격으로 적지 않는다."""
+        folder = tempfile.mkdtemp(dir=self.dir)
+        rep = {"side": "pr", "commit": HEAD, "verdict": J.PASS, "reason": "", "metrics": {}}
+        with open(os.path.join(folder, "result.json"), "w", encoding="utf-8") as f:
+            json.dump({"scenario": "whole", "main": rep, "runs": [rep], "conclusion": None}, f)
+        text = R.comment(HEAD, R.load([folder, os.path.join(self.dir, "없음")]))
+        self.assertIn("**VM 검증: 무효**", text)
+        self.assertIn("| 판정 | 합격 | 무효 |", text)
+        self.assertIn("`mixed`: 결과가 남지 않았다", text)
 
     def test_table_shape(self):
         text = self.verify(whole="FFP", mixed="II")[2]

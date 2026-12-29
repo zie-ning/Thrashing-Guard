@@ -1,5 +1,5 @@
-# 빌드, 정적 분석, 단위 테스트
-# 스래싱 실험은 CI에서 하지 않는다. VM과 EC2에서만 수행한다.
+# 빌드, 정적 분석, 단위 테스트를 하고, 통과하면 VM에서 스래싱을 일으켜 데몬을 검증한다.
+# VM 검증의 기준은 docs/validation/harness.md 4절에 있다.
 name: ci
 
 # PR에서는 항상 돈다. 문서만 바뀐 PR에서 생략하면 머지 조건(ci-ok)이 대기 상태로 남아 머지할 수 없다.
@@ -17,6 +17,12 @@ on:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IMG_DIR: /home/runner/tg-vm   # VM 이미지, 접속 키, QEMU 설치 파일. 통째로 캐시한다
 
 jobs:
   build-test:
@@ -60,12 +66,112 @@ jobs:
       - name: VM 판정·보고 스크립트 시험
         run: make test-verify
 
-  # 머지 조건에는 이것 하나만 건다. 앞의 검사가 하나라도 실패·취소·생략되면 실패한다.
+  # VM 검증이 필요한지 정하고 이미지를 준비한다. PR끼리는 캐시를 나눠 쓰지 못하므로 main에서도 만들어 둔다.
+  vm-prepare:
+    needs: [build-test, musl, lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      run: ${{ steps.changed.outputs.run }}
+    steps:
+      # PR에서는 main에 합친 결과(HEAD)를 받는다. HEAD^1은 합치기 전의 main이다.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: 데몬이 바뀌었는지 비교
+        id: changed
+        if: github.event_name == 'pull_request'
+        run: bash verify/changed.sh HEAD HEAD^1 >>"$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+      - name: 이미지 캐시
+        id: cache
+        if: steps.changed.outputs.run != 'false'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.IMG_DIR }}
+          key: tg-vm-${{ hashFiles('verify/vm/*.sh') }}
+      - name: 이미지 만들기
+        if: steps.changed.outputs.run != 'false' && steps.cache.outputs.cache-hit != 'true'
+        run: bash verify/vm/setup-host.sh && bash verify/vm/build-base.sh
+
+  vm:
+    needs: vm-prepare
+    if: needs.vm-prepare.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50   # 한 번에 4~6분, 불합격이면 비교하느라 최대 4번 돈다
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [whole, mixed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.IMG_DIR }}
+          key: tg-vm-${{ hashFiles('verify/vm/*.sh') }}
+          fail-on-cache-miss: true
+      - name: QEMU 준비
+        run: bash verify/vm/setup-host.sh
+      - name: VM에서 검증
+        env:
+          TG_VM_LIB: ${{ github.workspace }}/verify/vm
+        run: >
+          python3 verify/report.py run --scenario ${{ matrix.scenario }} --out out
+          --new "$(git rev-parse HEAD)" --base "$(git rev-parse HEAD^1)"
+      - name: VM 로그 모으기
+        if: failure()
+        run: mkdir -p out && cp /tmp/tg-vm-run/*.log out/
+      - name: 기록 보관
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-${{ matrix.scenario }}
+          path: out/
+          retention-days: 14
+
+  # 결과를 PR 댓글로 남긴다. 포크에서 온 PR에는 댓글을 쓸 권한이 없어 실행 페이지의 요약에만 남긴다.
+  # 댓글을 올리지 못한 것은 검증 실패가 아니므로 ci-ok에 넣지 않는다.
+  vm-report:
+    needs: [vm-prepare, vm]
+    if: ${{ !cancelled() && needs.vm-prepare.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vm-*
+          path: runs
+      - name: 결과 정리
+        run: |
+          mkdir -p runs
+          python3 verify/report.py comment --head ${{ github.event.pull_request.head.sha }} runs/vm-whole runs/vm-mixed >comment.md
+          echo "[실행 기록]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" >>comment.md
+          cat comment.md >>"$GITHUB_STEP_SUMMARY"
+      - name: PR 댓글
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment ${{ github.event.pull_request.number }} --body-file comment.md
+
+  # 머지 조건에는 이것 하나만 건다. 앞의 검사가 하나라도 실패·취소되면 실패한다.
+  # VM 검증은 vm-prepare가 필요 없다고 정한 경우에만 생략을 인정한다.
   ci-ok:
     if: always()
-    needs: [build-test, musl, lint]
+    needs: [build-test, musl, lint, vm-prepare, vm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: 모든 검사 통과 확인
-        run: test "${{ join(needs.*.result, ' ') }}" = "success success success"
+        env:
+          CHECKS: ${{ needs.build-test.result }} ${{ needs.musl.result }} ${{ needs.lint.result }} ${{ needs.vm-prepare.result }}
+          VM: ${{ needs.vm.result }}
+          VM_EXPECTED: ${{ needs.vm-prepare.outputs.run == 'true' && 'success' || 'skipped' }}
+        run: |
+          echo "검사: $CHECKS / VM 검증: $VM (기대: $VM_EXPECTED)"
+          test "$CHECKS" = "success success success success"
+          test "$VM" = "$VM_EXPECTED"
