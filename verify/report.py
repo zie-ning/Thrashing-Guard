@@ -25,7 +25,7 @@ RANGE_MIN, RANGE_LAST = 5, 20  # 지난 합격이 5회 이상이면 최근 20회
 def tool_version():
     """검증 도구의 지문. 부하나 판정 기준이 바뀌기 전의 기록과 섞어 비교하지 않기 위한 것이다."""
     h = hashlib.sha256()
-    for name in ("run.sh", "judge.py", "psirec.c"):
+    for name in ("run.sh", "judge.py", "psirec.c", "load.c"):
         with open(os.path.join(HERE, name), "rb") as f:
             h.update(f.read())
     return h.hexdigest()[:12]

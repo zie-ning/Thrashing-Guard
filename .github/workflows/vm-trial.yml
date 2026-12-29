@@ -1,0 +1,92 @@
+# 시험용: GitHub 서버의 VM에서 스래싱이 안정적으로 재현되는지 본다. 결과를 보고 정식 검사로 바꾸거나 지운다.
+#
+# 정상 데몬은 합격, 종료하지 않는 데몬(dry)은 불합격이 나와야 한다. 시나리오마다 5회씩, 실행마다 다른
+# 서버에서 돌려 서버 차이까지 본다. 여기서는 예상한 판정이 나오면 작업이 성공(초록)이다.
+name: vm-trial
+
+# 이 브랜치에 푸시할 때만 돈다. 포크에서 온 PR의 코드는 실행하지 않는다.
+on:
+  push:
+    branches: [feature/vm-verify-ci]
+    paths:
+      - "verify/**"
+      - ".github/workflows/vm-trial.yml"
+
+concurrency:
+  group: vm-trial
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IMG_DIR: /home/runner/tg-vm
+
+jobs:
+  # 기준 이미지는 한 번만 만들고 캐시한다.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.IMG_DIR }}
+          key: tg-vm-${{ hashFiles('verify/vm/build-base.sh', 'verify/vm/config.sh') }}
+      - name: QEMU 준비
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash verify/vm/setup-host.sh
+      - name: 기준 이미지 만들기
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash verify/vm/build-base.sh
+
+  run:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 10   # 다른 CI가 기다리지 않도록 동시에 쓰는 서버 수를 제한한다
+      matrix:
+        daemon: [kill, dry]
+        scenario: [whole, mixed]
+        round: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.IMG_DIR }}
+          key: tg-vm-${{ hashFiles('verify/vm/build-base.sh', 'verify/vm/config.sh') }}
+          fail-on-cache-miss: true
+      - name: QEMU 준비
+        run: bash verify/vm/setup-host.sh
+      - name: VM에서 1회 실행
+        env:
+          TG_VM_LIB: ${{ github.workspace }}/verify/vm
+        run: bash verify/run.sh ${{ matrix.scenario }} --daemon ${{ matrix.daemon }} --out "$PWD/out"
+      - name: 판정
+        run: python3 verify/vm/trial.py check out ${{ matrix.scenario }} ${{ matrix.daemon }}
+      - name: VM 로그 모으기
+        if: always()
+        run: mkdir -p out && cp /tmp/tg-vm-run/*.log out/
+      - name: 기록 보관
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.daemon }}-${{ matrix.scenario }}-${{ matrix.round }}
+          path: out/
+          retention-days: 7
+
+  summary:
+    if: always() && needs.image.result == 'success'
+    needs: [image, run]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: runs
+      - name: 결과 표
+        run: python3 verify/vm/trial.py summary runs 20 | tee -a "$GITHUB_STEP_SUMMARY"

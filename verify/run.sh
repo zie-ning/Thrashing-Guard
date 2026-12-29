@@ -8,12 +8,14 @@
 #     --daemon MODE    kill(기본) | dry(종료하지 않는다. 고장 난 데몬이 불합격으로 나오는지 볼 때만 쓴다)
 #     --hog-mib N      원인이 늘릴 메모리 (기본 430)
 #
-# VM 이미지와 부하 프로그램은 저장소 밖 보관 폴더(TG_DATA)에 있다.
+# VM 이미지와 VM을 켜고 끄는 스크립트는 저장소 밖 보관 폴더(TG_DATA)에 있다. GitHub 서버에서는
+# TG_VM_LIB=verify/vm으로 저장소 안의 스크립트를 쓴다.
 # 종료 코드: 0 기록을 모았다, 1 실행하지 못했다, 2 사용법
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TG_DATA=${TG_DATA:-/mnt/c/thrash-guard-data}
+TG_VM_LIB=${TG_VM_LIB:-$TG_DATA/lab/vm}
 HERE="$REPO/verify"
 
 SCENARIO=${1:-}
@@ -41,7 +43,7 @@ HOG_SEC=$((GROW_SEC + 180))   # 종료되지 않으면 스스로 끝나 VM이 �
 AFTER_SEC=45                  # 종료 뒤 지켜보는 시간. judge.py는 30초 뒤부터 본다
 
 export VM_IOPS=3000 VM_BPS=10900000   # 효과 검증과 같은 디스크 상한
-source "$TG_DATA/lab/vm/config.sh" || { echo "VM 설정이 없다: $TG_DATA/lab/vm" >&2; exit 1; }
+source "$TG_VM_LIB/config.sh" || { echo "VM 설정이 없다: $TG_VM_LIB" >&2; exit 1; }
 die() { echo "실행 실패: $*" >&2; exit 1; }
 vm() { timeout "${T:-20}" ssh "${SSH_OPTS[@]}" "$VM_USER@127.0.0.1" "$@"; }
 
@@ -66,7 +68,7 @@ cleanup() {
 }
 trap cleanup EXIT
 { g archive "$COMMIT" src Makefile packaging | tar -x -C "$B" && make -s -j4 -C "$B" &&
-  gcc -O2 -D_GNU_SOURCE -pthread -static -o "$B/tg-load" "$TG_DATA/lab/scan-latency/tg_load.c" -lm &&
+  gcc -O2 -D_GNU_SOURCE -static -o "$B/tg-load" "$HERE/load.c" &&
   gcc -O2 -static -o "$B/psirec" "$HERE/psirec.c"; } >"$OUT/build.txt" 2>&1 || { cat "$OUT/build.txt" >&2; die "빌드"; }
 
 VM_STARTED=1
