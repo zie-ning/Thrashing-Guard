@@ -95,8 +95,9 @@ class Flow(unittest.TestCase):
             json.dump({"scenario": "whole", "main": rep, "runs": [rep], "conclusion": None}, f)
         text = R.comment(HEAD, R.load([folder, os.path.join(self.dir, "없음")]))
         self.assertIn("**VM 검증: 무효**", text)
+        self.assertIn("|  | cgroup 종료 | 프로세스 종료 |", text)
         self.assertIn("| 판정 | 합격 | 무효 |", text)
-        self.assertIn("`mixed`: 결과가 남지 않았다", text)
+        self.assertIn("- 프로세스 종료: 결과가 남지 않았다", text)
 
     def test_table_shape(self):
         text = self.verify(whole="FFP", mixed="II")[2]

@@ -19,6 +19,7 @@ import judge as J
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCENARIOS = ("whole", "mixed")
+TITLE = {"whole": "cgroup 종료", "mixed": "프로세스 종료"}  # 댓글에 쓰는 이름
 KO = {J.PASS: "합격", J.FAIL: "불합격", J.INVALID: "무효"}
 
 
@@ -98,7 +99,7 @@ def comment(head, results):
     for name, (main, runs, conclusion) in results.items():
         if main["verdict"] == J.PASS and len(runs) == 1:
             continue
-        out.append(f"- `{name}`: {main['reason']}." + (f" {conclusion}" if conclusion else ""))
+        out.append(f"- {TITLE[name]}: {main['reason']}." + (f" {conclusion}" if conclusion else ""))
         for r in runs:
             out.append(f"  - {'PR' if r['side'] == 'pr' else f"`main` `{r['commit'][:7]}`"}: {KO[r['verdict']]}, {r['reason']}")
     if out[-1]:
@@ -106,7 +107,7 @@ def comment(head, results):
 
     head_cells, rows = [""], [["판정"]] + [[r[0]] for r in ROWS]
     for name, (main, _, _) in results.items():
-        head_cells.append(f"`{name}`")
+        head_cells.append(TITLE[name])
         rows[0].append(KO[main["verdict"]])
         for row, spec in zip(rows[1:], ROWS):
             row.append(cell(main["metrics"], *spec[1:]))
