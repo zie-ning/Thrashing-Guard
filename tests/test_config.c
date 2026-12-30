@@ -168,6 +168,22 @@ static void test_bad_syntax(void)
     TG_CHECK(e.line == 4);
 }
 
+/* 값 중간에 NUL이 있으면 뒷부분이 잘려 감시 범위가 넓어질 수 있다. 자르지 않고 거부한다 */
+static void test_nul_in_value(void)
+{
+    static const char match[] = "full_pct=5\ntarget_match=a*\0-only.service\n";
+    static const char path[] = "target_parent=/sys/fs/cgroup\0/x.slice\n";
+    struct tg_config c;
+    struct tg_cfg_err e;
+
+    tg_config_defaults(&c);
+    TG_CHECK(tg_config_parse(match, sizeof(match) - 1, &c, &e) == -EINVAL);
+    TG_CHECK(e.line == 2);
+    TG_CHECK(strcmp(e.key, "target_match") == 0);
+    TG_CHECK(strcmp(c.target_match, "docker-*.scope,libpod-*.scope") == 0);
+    TG_CHECK(tg_config_parse(path, sizeof(path) - 1, &c, &e) == -EINVAL);
+}
+
 static void test_io_keys(void)
 {
     struct tg_config c;
@@ -350,6 +366,7 @@ int main(void)
     TG_RUN(test_unknown_key);
     TG_RUN(test_bad_values);
     TG_RUN(test_bad_syntax);
+    TG_RUN(test_nul_in_value);
     TG_RUN(test_io_keys);
     TG_RUN(test_kill_scope);
     TG_RUN(test_target_match);
