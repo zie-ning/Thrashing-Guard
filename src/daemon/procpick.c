@@ -87,7 +87,10 @@ static size_t proc_path(char *out, size_t cap, uint64_t pid, const char *file)
     return n + fl;
 }
 
-/* dfd 아래 파일 하나를 읽는다. 성공 0, 실패 시 음수 errno. buf는 NUL로 끝난다. */
+/*
+ * dfd 아래 파일 하나를 읽는다. 성공 0, 실패 시 음수 errno. buf는 NUL로 끝난다.
+ * 버퍼보다 길면 -ENOBUFS다. 앞부분만 믿으면 잘린 RssAnon을 0으로 보고 엉뚱한 프로세스를 고를 수 있다.
+ */
 static int read_at(int dfd, const char *path, char *buf, size_t cap, size_t *len)
 {
     size_t n = 0;
@@ -98,8 +101,10 @@ static int read_at(int dfd, const char *path, char *buf, size_t cap, size_t *len
     } while (fd < 0 && errno == EINTR);
     if (fd < 0)
         return -errno;
-    while (n < cap - 1) {
-        ssize_t r = read(fd, buf + n, cap - 1 - n);
+    for (;;) {
+        char probe;
+        bool full = n == cap - 1;
+        ssize_t r = read(fd, full ? &probe : buf + n, full ? 1 : cap - 1 - n);
 
         if (r < 0) {
             int err = errno;
@@ -111,6 +116,10 @@ static int read_at(int dfd, const char *path, char *buf, size_t cap, size_t *len
         }
         if (r == 0)
             break;
+        if (full) {
+            close(fd);
+            return -ENOBUFS;
+        }
         n += (size_t)r;
     }
     close(fd);

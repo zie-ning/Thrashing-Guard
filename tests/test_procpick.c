@@ -570,6 +570,38 @@ static void test_errors_and_budget(void)
     TG_CHECK(strcmp(tg_pick_verdict_name(TG_PICK_NOT_DOMINANT), "not_dominant") == 0);
 }
 
+/*
+ * 원인의 보조 그룹이 많아 status가 읽기 버퍼보다 길다. RssAnon 줄은 Groups 줄보다 뒤에 있어 잘린다.
+ * 원인의 메모리를 0으로 보고 다른 프로세스를 고르면 안 된다.
+ */
+static void test_long_status_is_incomplete(void)
+{
+    struct tg_pick r;
+    char text[96];
+    char p[256];
+    char status[8192];
+    size_t n;
+
+    reset_tree();
+    mk_proc(kids[0], "/sys.slice/cand", 0, FAKE_INIT, 10000);
+    mk_proc(kids[1], "/sys.slice/cand", 0, kids[0], 400000);
+    mk_proc(kids[2], "/sys.slice/cand", 0, kids[0], 60000);
+    mk_cg("cand", procs(text, sizeof(text), 0, 1, 2));
+
+    n = (size_t)snprintf(status, sizeof(status), "Name:\tpython\nPPid:\t%ld\nGroups:\t", (long)kids[0]);
+    for (int i = 0; i < 1000; i++)
+        n += (size_t)snprintf(status + n, sizeof(status) - n, "%d ", 1000 + i);
+    snprintf(status + n, sizeof(status) - n, "\nRssAnon:\t  400000 kB\n");
+    snprintf(p, sizeof(p), "%s/%ld/status", proc_dir, (long)kids[1]);
+    write_file(p, status);
+
+    pick("cand", TG_PICK_BUDGET_NS, &r);
+    TG_CHECK(r.verdict == TG_PICK_INCOMPLETE);
+    TG_CHECK(r.err == ENOBUFS);
+    TG_CHECK(r.pidfd == -1);
+    tg_pick_release(&r);
+}
+
 int main(void)
 {
     snprintf(root, sizeof(root), "/tmp/tg_pick_XXXXXX");
@@ -610,6 +642,7 @@ int main(void)
     TG_RUN(test_instance_check);
     TG_RUN(test_instance_swapped_during_walk);
     TG_RUN(test_errors_and_budget);
+    TG_RUN(test_long_status_is_incomplete);
 
     for (int i = 0; i < NKIDS; i++) {
         kill(kids[i], SIGKILL);

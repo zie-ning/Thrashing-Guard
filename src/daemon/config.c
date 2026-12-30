@@ -195,6 +195,9 @@ static int set_field(struct tg_config *cfg, const struct field *f, const char *v
         size_t n = (size_t)(vend - v);
         if ((int64_t)n > f->max)
             return fail(err, -EINVAL, "문자열이 너무 길다");
+        /* NUL 뒤는 쓰이지 않으므로 받아들이면 target_match가 적힌 것보다 넓어질 수 있다 */
+        if (memchr(v, '\0', n) != NULL)
+            return fail(err, -EINVAL, "문자열에 NUL 문자가 있다");
         memcpy(dst, v, n);
         dst[n] = '\0';
         return 0;
