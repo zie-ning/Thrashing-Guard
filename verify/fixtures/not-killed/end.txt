@@ -1,6 +1,6 @@
-끝 hog: 
-끝 app: 913(tg-load) 
-끝 guard: 915(tg-load) 
+끝 hog: 1051(sleep) 
+끝 app: 914(tg-load) 
+끝 guard: 916(tg-load) 
 데몬 active 재시작 0
-MemAvailable:     378840 kB
+MemAvailable:     388988 kB
 OOM 없음

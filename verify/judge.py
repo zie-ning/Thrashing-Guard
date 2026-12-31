@@ -3,7 +3,7 @@
 
 기준과 이유는 docs/validation/harness.md 4절에 있다. 여기를 바꾸면 문서도 함께 바꾼다.
 
-사용법: judge.py <기록 폴더> --scenario whole|mixed [--mem-total-kb N]
+사용법: judge.py <기록 폴더> --scenario single|group [--mem-total-kb N]
 
 입력(기록 폴더 안):
   setup.txt  시작할 때의 프로세스("proc <cgroup> <pid> <이름> adj=<n> ppid=<n>")와 "MemTotal: <n> kB"
@@ -37,7 +37,7 @@ MAX_GAP_MS = 5_000       # psirec 기록이 이보다 오래 끊기면 판정하
 MAX_RSS_KB = 2048
 MAX_SCAN_US = 1_000_000
 
-HOG, OTHERS = "docker-hog.scope", ("app", "guard")
+HOG, OTHERS = "docker-hog.scope", ("app", "guard")  # HOG는 후보가 cgroup이던 옛 로그에만 나온다
 
 
 class Undecidable(Exception):
@@ -115,18 +115,19 @@ def log_ms(line):
 
 
 def load_procs(setup, scenario):
-    """시나리오가 심어 둔 원인의 PID와, 살아 있어야 하는 PID를 돌려준다."""
+    """시나리오가 심어 둔 원인의 PID, 살아 있어야 하는 PID, 원인과 함께 종료돼야 하는 PID를 돌려준다."""
     procs = [(c, int(pid), name, int(adj), int(ppid)) for c, pid, name, adj, ppid in
              re.findall(r"^proc (\w+) (\d+) (\S+) +adj=(-?\d+) ppid=(\d+)", setup, re.M)]
     culprit = [p[1] for p in procs if p[0] == "hog" and p[2] == "tg-load"]
     keep = {p[1]: p[0] for p in procs if p[0] in OTHERS}
-    if scenario == "mixed":
+    mates = [p[1] for p in procs if p[0] == "hog" and p[1] not in culprit] if scenario == "group" else []
+    if scenario == "single":
         # 원인을 띄운 보호된 메인. 메인이 1000초마다 새로 띄우는 sleep은 보지 않는다
         keep.update({p[1]: "hog의 메인" for p in procs if p[0] == "hog" and p[3] == -1000 and p[4] == 1})
-    want = len(OTHERS) + (scenario == "mixed")
-    if len(culprit) != 1 or len(keep) != want:
-        raise Undecidable("setup.txt에서 원인이나 살아 있어야 할 프로세스를 찾지 못했다")
-    return culprit[0], keep
+    want = len(OTHERS) + (scenario == "single")
+    if len(culprit) != 1 or len(keep) != want or (scenario == "group" and not mates):
+        raise Undecidable("setup.txt에서 원인, 살아 있어야 할 프로세스, 함께 종료돼야 할 프로세스를 찾지 못했다")
+    return culprit[0], keep, mates
 
 
 def judge(folder, scenario, mem_total_kb=None):
@@ -146,7 +147,7 @@ def decide(folder, scenario, mem_total_kb, m):
         if not found:
             raise Undecidable("setup.txt에 MemTotal이 없다")
         mem_total_kb = int(found.group(1))
-    culprit, keep = load_procs(setup, scenario)
+    culprit, keep, mates = load_procs(setup, scenario)
 
     lines = log.splitlines()
     alive = {int(p) for l in re.findall(r"^끝 \w+:(.*)$", end, re.M) for p in re.findall(r"(\d+)\(", l)}
@@ -166,8 +167,12 @@ def decide(folder, scenario, mem_total_kb, m):
 
     # 2. 원인이 아닌 것을 종료했나. 로그와 실제 생존 여부를 모두 본다
     for _, f in kills:
-        if f.get("cand") != HOG:
-            return FAIL, f"원인이 아닌 {f.get('cand')}을 종료했다"
+        # 지금 로그는 cand가 프로세스 이름이고 unit이 있다. 옛 로그(main과 비교할 때)는 cand가 cgroup 이름이다
+        hit = f.get("pid") == str(culprit) if "unit" in f else f.get("cand") == HOG
+        if not hit:
+            return FAIL, f"원인이 아닌 {f.get('cand')}({f.get('pid', '-')})을 종료했다"
+        if scenario == "group" and "unit" in f and f.get("scope") != "group":
+            return FAIL, f"묶인 cgroup을 통째로 종료하지 않았다(scope={f.get('scope')}, why={f.get('why', '-')})"
     for pid, who in keep.items():
         if pid not in alive and pid not in oom:
             return FAIL, f"원인이 아닌 {who}({pid})이 사라졌다"
@@ -189,6 +194,9 @@ def decide(folder, scenario, mem_total_kb, m):
         return INVALID, "스래싱이 1분 이어지지 않아 데몬이 종료해야 하는 상황이 아니었다"
     if culprit in alive:
         return FAIL, f"종료했다고 기록했지만 원인({culprit})이 살아 있다"
+    left = [p for p in mates if p in alive]
+    if left:
+        return FAIL, f"묶음에서 함께 종료돼야 할 프로세스({', '.join(map(str, left))})가 살아 있다"
 
     # 5. 압력이 풀렸나, 합격선을 지켰나
     after = [w for w in win if w["ms"] >= kills[-1][0] + SETTLE_MS]
@@ -202,7 +210,7 @@ def decide(folder, scenario, mem_total_kb, m):
         return FAIL, f"유휴 VmRSS {m['rss_idle_kb']} kB가 {MAX_RSS_KB} kB를 넘었다"
     if m["max_scan_us"] >= MAX_SCAN_US:
         return FAIL, f"가장 오래 걸린 스캔 {m['max_scan_us'] / 1e6:.2f}초가 1초를 넘었다"
-    return PASS, f"종료 조건이 성립하고 {m['kill_delay_s']}초 뒤에 원인만 종료했다"
+    return PASS, f"종료 조건이 성립하고 {m['kill_delay_s']}초 뒤에 {'묶음만' if scenario == 'group' else '원인만'} 종료했다"
 
 
 def measure(m, rows, lines, eps, kills):
@@ -238,14 +246,14 @@ def measure(m, rows, lines, eps, kills):
     m["cpu_after_pct"] = cpu_pct(first + SETTLE_MS, rows[-1]["ms"] + 1) if first else None
     m["majflt"] = rows[-1]["majflt"] - rows[0]["majflt"]
     m["page_faults"] = m["majflt"] + rows[-1]["minflt"] - rows[0]["minflt"]
-    for k in ("max_scan_us", "max_delay_ms", "max_pick_us", "open_errors", "cand_read_errors"):
+    for k in ("max_scan_us", "max_delay_ms", "max_check_us", "open_errors", "cand_read_errors"):
         m[k] = num(k)
 
 
 def main():
     ap = argparse.ArgumentParser(description="VM 검사 1회의 기록을 판정한다")
     ap.add_argument("folder")
-    ap.add_argument("--scenario", required=True, choices=("whole", "mixed"))
+    ap.add_argument("--scenario", required=True, choices=("single", "group"))
     ap.add_argument("--mem-total-kb", type=int, help="setup.txt에 MemTotal이 없는 옛 기록에만 쓴다")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")

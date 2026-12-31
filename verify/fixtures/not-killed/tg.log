@@ -1,28 +1,32 @@
-2026-12-28T09:33:21.839Z info start mode=dry-run scope=process
-2026-12-28T09:34:00.253Z info trigger watch start
-2026-12-28T09:34:10.254Z info judge skip reason=mem_available sys_avg_x100=2496 io_avg_x100=4493 avail_x100=1066
-2026-12-28T09:34:18.254Z info judge calm sys_avg_x100=438 io_avg_x100=736
-2026-12-28T09:35:14.022Z info trigger watch start
-2026-12-28T09:35:24.023Z warn judge kill cand=docker-hog.scope dry_run=1 result=0 scope=cgroup why=main pid=1089 anon_kib=440376 share_x100=10000 nproc=1 pick_us=184 path=mem sys_avg_x100=1492 io_avg_x100=5514 avail_x100=0 max_bytes=452427776 growth_bytes=11186176 growi...
-2026-12-28T09:35:24.023Z info judge cand name=docker-hog.scope max_bytes=452427776 growth_bytes=11186176 ready=1 eligible=1 growing=1 grace=0 protected=0
-2026-12-28T09:35:24.023Z info judge cand name=docker-app.scope max_bytes=116293632 growth_bytes=614400 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-12-28T09:35:24.023Z info judge cand name=docker-guard.scope max_bytes=115957760 growth_bytes=282624 ready=1 eligible=1 growing=0 grace=0 protected=1
-2026-12-28T09:35:24.525Z info trigger watch start
-2026-12-28T09:35:34.526Z info judge skip reason=cooldown sys_avg_x100=1002 io_avg_x100=6313 avail_x100=0
-2026-12-28T09:36:24.026Z warn judge kill cand=docker-hog.scope dry_run=1 result=0 scope=cgroup why=main pid=1089 anon_kib=440376 share_x100=10000 nproc=1 pick_us=372 path=mem sys_avg_x100=2410 io_avg_x100=6157 avail_x100=0 max_bytes=452628480 growth_bytes=135168 growing=0
-2026-12-28T09:36:24.026Z info judge cand name=docker-hog.scope max_bytes=452628480 growth_bytes=135168 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-12-28T09:36:24.026Z info judge cand name=docker-app.scope max_bytes=116092928 growth_bytes=352256 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-12-28T09:36:24.026Z info judge cand name=docker-guard.scope max_bytes=115982336 growth_bytes=204800 ready=1 eligible=1 growing=0 grace=0 protected=1
-2026-12-28T09:36:24.989Z info trigger watch start
-2026-12-28T09:36:34.990Z info judge skip reason=cooldown sys_avg_x100=1773 io_avg_x100=8483 avail_x100=0
-2026-12-28T09:37:24.241Z warn judge kill cand=docker-hog.scope dry_run=1 result=0 scope=cgroup why=main pid=1089 anon_kib=440376 share_x100=10000 nproc=1 pick_us=166 path=mem sys_avg_x100=1582 io_avg_x100=8535 avail_x100=0 max_bytes=452431872 growth_bytes=454656 growing=0
-2026-12-28T09:37:24.241Z info judge cand name=docker-hog.scope max_bytes=452431872 growth_bytes=454656 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-12-28T09:37:24.241Z info judge cand name=docker-app.scope max_bytes=116088832 growth_bytes=356352 ready=1 eligible=1 growing=0 grace=0 protected=0
-2026-12-28T09:37:24.241Z info judge cand name=docker-guard.scope max_bytes=116318208 growth_bytes=487424 ready=1 eligible=1 growing=0 grace=0 protected=1
-2026-12-28T09:37:24.702Z info trigger watch start
-2026-12-28T09:37:34.703Z info judge skip reason=cooldown sys_avg_x100=1484 io_avg_x100=9115 avail_x100=0
-2026-12-28T09:38:16.952Z info judge skip reason=mem_available sys_avg_x100=1964 io_avg_x100=8918 avail_x100=4086
-2026-12-28T09:38:33.703Z info judge calm sys_avg_x100=0 io_avg_x100=2476
-2026-12-28T09:38:35.297Z info stop
-2026-12-28T09:38:35.297Z info stats triggers=5 ticks=868 skips=5 calms=2 kills=0 dry_kills=3 proc_kills=0 escalations=0 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=3 max_pick_us=372
-2026-12-28T09:38:35.297Z info scan stats scans=217 scan_errors=0 open_errors=0 max_scan_us=328 cand_read_errors=0
+2026-12-31T02:41:56.733Z info protect builtin=systemd-*.service,dbus.service,dbus-broker.service,ssh.service,sshd.service
+2026-12-31T02:41:56.733Z info start mode=dry-run
+2026-12-31T02:42:29.223Z info trigger watch start
+2026-12-31T02:42:39.224Z info judge skip reason=mem_available sys_avg_x100=1506 io_avg_x100=4767 avail_x100=1400
+2026-12-31T02:42:52.224Z info judge calm sys_avg_x100=439 io_avg_x100=811
+2026-12-31T02:43:56.143Z info trigger watch start
+2026-12-31T02:44:06.144Z warn judge kill cand=tg-load pid=1050 unit=tgverify dry_run=1 result=0 scope=group check_us=165
+2026-12-31T02:44:06.144Z info judge cause path=mem sys_avg_x100=1115 io_avg_x100=6729 avail_x100=0 max_kib=440372 growth_kib=0 growing=0
+2026-12-31T02:44:06.144Z info judge cand name=tg-load pid=914 unit=tgverify max_kib=112688 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:44:06.144Z info judge cand name=tg-load pid=916 unit=tgverify max_kib=112692 growth_kib=0 ready=1 growing=0 grace=0 protected=1 killed=0
+2026-12-31T02:44:06.144Z info judge cand name=tg-load pid=1050 unit=tgverify max_kib=440372 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:44:07.055Z info trigger watch start
+2026-12-31T02:44:17.056Z info judge skip reason=cooldown sys_avg_x100=1262 io_avg_x100=6296 avail_x100=0
+2026-12-31T02:45:06.306Z warn judge kill cand=tg-load pid=1050 unit=tgverify dry_run=1 result=0 scope=group check_us=202
+2026-12-31T02:45:06.306Z info judge cause path=mem sys_avg_x100=1830 io_avg_x100=8554 avail_x100=0 max_kib=440372 growth_kib=0 growing=0
+2026-12-31T02:45:06.306Z info judge cand name=tg-load pid=914 unit=tgverify max_kib=112688 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:45:06.306Z info judge cand name=tg-load pid=916 unit=tgverify max_kib=112692 growth_kib=0 ready=1 growing=0 grace=0 protected=1 killed=0
+2026-12-31T02:45:06.306Z info judge cand name=tg-load pid=1050 unit=tgverify max_kib=440372 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:45:06.935Z info trigger watch start
+2026-12-31T02:45:16.937Z info judge skip reason=cooldown sys_avg_x100=2342 io_avg_x100=8587 avail_x100=0
+2026-12-31T02:46:06.436Z warn judge kill cand=tg-load pid=1050 unit=tgverify dry_run=1 result=0 scope=group check_us=227
+2026-12-31T02:46:06.436Z info judge cause path=mem sys_avg_x100=1691 io_avg_x100=6872 avail_x100=0 max_kib=440372 growth_kib=0 growing=0
+2026-12-31T02:46:06.436Z info judge cand name=tg-load pid=914 unit=tgverify max_kib=112688 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:46:06.436Z info judge cand name=tg-load pid=916 unit=tgverify max_kib=112692 growth_kib=0 ready=1 growing=0 grace=0 protected=1 killed=0
+2026-12-31T02:46:06.436Z info judge cand name=tg-load pid=1050 unit=tgverify max_kib=440372 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:46:07.119Z info trigger watch start
+2026-12-31T02:46:17.120Z info judge skip reason=cooldown sys_avg_x100=1523 io_avg_x100=8101 avail_x100=0
+2026-12-31T02:46:51.620Z info judge skip reason=mem_available sys_avg_x100=1356 io_avg_x100=8490 avail_x100=4175
+2026-12-31T02:47:06.370Z info judge calm sys_avg_x100=0 io_avg_x100=2426
+2026-12-31T02:47:09.457Z info stop
+2026-12-31T02:47:09.457Z info stats triggers=5 ticks=849 skips=5 calms=2 kills=0 dry_kills=3 group_kills=3 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=8 max_check_us=227
+2026-12-31T02:47:09.457Z info scan stats scans=213 scan_errors=0 open_errors=0 max_scan_us=8005 cand_read_errors=0

@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [whole, mixed]
+        scenario: [single, group]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -149,7 +149,7 @@ jobs:
       - name: 결과 정리
         run: |
           mkdir -p runs
-          python3 verify/report.py comment --head ${{ github.event.pull_request.head.sha }} runs/vm-whole runs/vm-mixed >comment.md
+          python3 verify/report.py comment --head ${{ github.event.pull_request.head.sha }} runs/vm-single runs/vm-group >comment.md
           echo "[실행 기록]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" >>comment.md
           cat comment.md >>"$GITHUB_STEP_SUMMARY"
       - name: PR 댓글

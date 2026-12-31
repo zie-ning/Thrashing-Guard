@@ -1,0 +1,16 @@
+2026-12-31T02:34:07.442Z info protect builtin=systemd-*.service,dbus.service,dbus-broker.service,ssh.service,sshd.service
+2026-12-31T02:34:07.443Z info start mode=kill
+2026-12-31T02:34:39.465Z info trigger watch start
+2026-12-31T02:35:01.216Z info judge skip reason=grace sys_avg_x100=1084 io_avg_x100=4808 avail_x100=953
+2026-12-31T02:35:04.465Z info judge skip reason=mem_available sys_avg_x100=1012 io_avg_x100=4360 avail_x100=1304
+2026-12-31T02:35:11.466Z info judge calm sys_avg_x100=403 io_avg_x100=1048
+2026-12-31T02:35:59.617Z info trigger watch start
+2026-12-31T02:36:09.618Z warn judge kill cand=tg-load pid=932 unit=tgverify dry_run=0 result=0 scope=group check_us=250
+2026-12-31T02:36:09.618Z info judge cause path=mem sys_avg_x100=1056 io_avg_x100=5666 avail_x100=0 max_kib=440372 growth_kib=10240 growing=1
+2026-12-31T02:36:09.618Z info judge cand name=tg-load pid=919 unit=tgverify max_kib=112692 growth_kib=0 ready=1 growing=0 grace=0 protected=0 killed=0
+2026-12-31T02:36:09.618Z info judge cand name=tg-load pid=921 unit=tgverify max_kib=112692 growth_kib=0 ready=1 growing=0 grace=0 protected=1 killed=0
+2026-12-31T02:36:09.618Z info judge cand name=tg-load pid=932 unit=tgverify max_kib=440372 growth_kib=10240 ready=1 growing=1 grace=0 protected=0 killed=0
+2026-12-31T02:36:21.118Z info judge calm sys_avg_x100=17 io_avg_x100=2352
+2026-12-31T02:36:58.612Z info stop
+2026-12-31T02:36:58.612Z info stats triggers=2 ticks=216 skips=2 calms=2 kills=1 dry_kills=0 group_kills=1 kill_errors=0 sample_errors=0 late_ticks=0 max_delay_ms=1 max_check_us=250
+2026-12-31T02:36:58.612Z info scan stats scans=54 scan_errors=0 open_errors=0 max_scan_us=2453 cand_read_errors=0
