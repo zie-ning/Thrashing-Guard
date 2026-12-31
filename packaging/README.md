@@ -32,3 +32,21 @@ protect_match = redis-server.service, postgresql@*.service
 보호 명단은 이 데몬만 안다. 커널 OOM killer로부터도 지키려면 서비스 설정에 `OOMScoreAdjust=-1000`을 적는다. 데몬도 이 값을 보고 종료하지 않는다.
 스래싱 중 메모리가 쫓겨나지 않게 하는 `MemoryLow=`/`MemoryMin=`은 선택이다. VM 실험에서는 효과가 없었고 크기를 직접 정해야 하며 부모 slice까지 설정해야 해서 기본으로 권하지 않는다(설계: [docs/design/protection.md](../docs/design/protection.md) 2.2절).
 로그·관측 에이전트(journald, SSM Agent, CloudWatch Agent 등)는 환경마다 달라서 같은 방식으로 직접 작성한다.
+
+## glibc 보안 업데이트
+
+데몬은 glibc를 정적 링크한다. **서버의 glibc를 업데이트해도 이미 빌드한 데몬에는 적용되지 않으므로 다시 빌드해 설치한다.** Dependabot은 이것을 알려 주지 않는다.
+
+1. [Ubuntu 보안 공지](https://ubuntu.com/security/notices)([RSS](https://ubuntu.com/security/notices/rss.xml))에서 빌드하는 Ubuntu 버전의 glibc 공지를 확인한다.
+2. 빌드하는 컴퓨터의 `libc6-dev`를 공지에 적힌 수정 버전 이상으로 올린다.
+3. 다시 빌드해 설치하고 데몬을 재시작한다. glibc만 바뀌면 `make`가 다시 빌드하지 않으므로 `make clean`이 필요하다.
+
+```bash
+sudo apt-get update && sudo apt-get install --only-upgrade libc6-dev
+dpkg-query -W libc6-dev   # 수정 버전 이상인지 확인
+make clean && make
+sudo install -m 0755 build/glibc/thrash-guard /usr/local/sbin/thrash-guard
+sudo systemctl restart thrash-guard
+```
+
+musl로 빌드했다면(`make LIBC=musl`) `musl-dev`를 같은 방법으로 올리고 `build/musl/thrash-guard`를 설치한다.
