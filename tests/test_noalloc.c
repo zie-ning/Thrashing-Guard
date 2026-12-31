@@ -18,9 +18,9 @@
 #include <unistd.h>
 
 #include "engine.h"
+#include "fakeproc.h"
 #include "loop.h"
 #include "mono.h"
-#include "tg_test.h"
 
 /* ---------- malloc 가로채기 ---------- */
 
@@ -83,7 +83,6 @@ void *aligned_alloc(size_t a, size_t n)
 
 /* ---------- 시험 환경 (test_engine과 같은 가짜 /proc, cgroup) ---------- */
 
-#define MIB(x) ((uint64_t)(x) << 20)
 #define TICK_NS 250000000ull
 #define FULL60_US 150000ull
 
@@ -91,35 +90,8 @@ static char root[64];
 static char psi_path[128];
 static char io_path[128];
 static char mem_path[128];
-static char parent[128];
-
-static void write_file(const char *path, const char *text)
-{
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-
-    TG_CHECK(fd >= 0);
-    if (fd >= 0) {
-        TG_CHECK(write(fd, text, strlen(text)) == (ssize_t)strlen(text));
-        close(fd);
-    }
-}
-
-static void mk_cg(const char *name, uint64_t bytes)
-{
-    char p[256];
-    char v[32];
-    static const char *const files[] = {"cgroup.kill", "cgroup.procs"};
-
-    snprintf(p, sizeof(p), "%s/%s", parent, name);
-    TG_CHECK(mkdir(p, 0700) == 0);
-    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
-        snprintf(p, sizeof(p), "%s/%s/%s", parent, name, files[i]);
-        write_file(p, "");
-    }
-    snprintf(p, sizeof(p), "%s/%s/memory.current", parent, name);
-    snprintf(v, sizeof(v), "%llu\n", (unsigned long long)bytes);
-    write_file(p, v);
-}
+static char proc_dir[128];
+static char cg_dir[128];
 
 /* 출력은 버린다. 기록 스레드가 sink를 부르는 경로까지 센다 */
 static unsigned long sink_bytes;
@@ -140,7 +112,7 @@ static void set_full(uint64_t total_us)
              "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
              "full avg10=0.00 avg60=0.00 avg300=0.00 total=%llu\n",
              (unsigned long long)total_us);
-    write_file(psi_path, s);
+    fp_write(psi_path, s);
 }
 
 static void set_io(uint64_t total_us)
@@ -151,7 +123,7 @@ static void set_io(uint64_t total_us)
              "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
              "full avg10=0.00 avg60=0.00 avg300=0.00 total=%llu\n",
              (unsigned long long)total_us);
-    write_file(io_path, s);
+    fp_write(io_path, s);
 }
 
 static void sleep_ms(long ms)
@@ -198,23 +170,29 @@ static bool wait_checked(void)
 static void test_no_alloc_after_init(void)
 {
     struct tg_log_opts o;
-    char cmd[256];
     uint64_t now;
     uint64_t full = 0;
+    pid_t a = fp_spawn(); /* memory.oom.group으로 묶인 1등 */
+    pid_t b = fp_spawn();
+    char p[256];
 
-    snprintf(cmd, sizeof(cmd), "mkdir %s/cg", root);
-    TG_CHECK(system(cmd) == 0);
-    mk_cg("A", MIB(400));
-    mk_cg("B", MIB(50));
-    write_file(psi_path, "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+    fp_proc(proc_dir, a, "A", 400 * 1024, "/a.service", 0);
+    fp_proc(proc_dir, b, "B", 300 * 1024, "/b.service", 0);
+    snprintf(p, sizeof(p), "%ld\n", (long)a);
+    fp_cg(cg_dir, "a.service", p);
+    fp_cg(cg_dir, "b.service", "");
+    snprintf(p, sizeof(p), "%s/a.service/memory.oom.group", cg_dir);
+    fp_write(p, "1\n");
+    snprintf(p, sizeof(p), "%s/a.service/cgroup.kill", cg_dir);
+    fp_write(p, "");
+    fp_write(psi_path, "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
                          "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
     set_io(0);
-    write_file(mem_path, "MemTotal:        1048576 kB\nMemFree:          100000 kB\n"
+    fp_write(mem_path, "MemTotal:        1048576 kB\nMemFree:          100000 kB\n"
                          "MemAvailable:      51200 kB\n");
 
     tg_config_defaults(&cfg);
     cfg.startup_grace_sec = 0; /* 시작하자마자 종료 경로를 지나게 한다 */
-    snprintf(cfg.target_parent, sizeof(cfg.target_parent), "%s", parent);
     cfg.sustain_sec = 1;
     cfg.sample_interval_ms = 250;
     cfg.dry_run = false;
@@ -224,8 +202,8 @@ static void test_no_alloc_after_init(void)
     o.nslots = 64;
     o.sink = count_sink;
     TG_CHECK(tg_log_open(&lg, &o) == 0);
-    TG_CHECK(tg_scanner_start(&sc, parent, NULL, 0, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
-    TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, io_path, mem_path) == 0);
+    TG_CHECK(tg_scanner_start(&sc, proc_dir, "", 0, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
+    TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, io_path, mem_path, proc_dir, cg_dir) == 0);
     now = tg_now_ns();
     sleep_ms(100); /* 스레드가 자리를 잡게 한다 */
 
@@ -235,7 +213,7 @@ static void test_no_alloc_after_init(void)
 
     tg_engine_trigger(&eng, now);
     TG_CHECK(wait_checked());
-    for (int i = 0; i < 6; i++) { /* 압력 지속 -> 종료 결정 -> cgroup.kill 쓰기 */
+    for (int i = 0; i < 11; i++) { /* 압력 지속 -> 묶음 종료 -> 새 윈도로 확인 -> 프로세스 하나 종료 */
         full += FULL60_US;
         set_full(full);
         set_io(full);
@@ -243,13 +221,14 @@ static void test_no_alloc_after_init(void)
         now += TICK_NS;
     }
     tg_engine_log_summary(&eng);
-    tg_scanner_watch(&sc, true); /* 종료하면 관찰이 끝나므로 다시 켜서 재스캔을 돌린다 */
     sleep_ms(400); /* 스캔 스레드 재스캔(보호 판정 포함)과 기록 스레드 출력이 돌 시간 */
 
     atomic_store(&armed, false);
     /* ---- 세기 끝 ---- */
 
-    TG_CHECK_EQ_U64(eng.st.kills, 1); /* 종료 경로까지 실제로 지났는지 */
+    TG_CHECK_EQ_U64(eng.st.kills, 2); /* 두 종료 경로를 실제로 지났는지 */
+    TG_CHECK_EQ_U64(eng.st.group_kills, 1);
+    TG_CHECK(fp_dead(b, 5000));
     TG_CHECK(atomic_load(&sc.scans) >= 2); /* 재스캔이 실제로 돌았는지 */
     TG_CHECK(sink_bytes > 0);         /* 기록 스레드가 출력까지 했는지 */
     TG_CHECK_EQ_U64(atomic_load(&alloc_calls), 0);
@@ -257,6 +236,8 @@ static void test_no_alloc_after_init(void)
     tg_engine_close(&eng);
     tg_scanner_stop(&sc);
     tg_log_stop(&lg);
+    fp_reap(a);
+    fp_reap(b);
 }
 
 int main(void)
@@ -271,9 +252,12 @@ int main(void)
     snprintf(psi_path, sizeof(psi_path), "%s/psi", root);
     snprintf(io_path, sizeof(io_path), "%s/io", root);
     snprintf(mem_path, sizeof(mem_path), "%s/meminfo", root);
-    snprintf(parent, sizeof(parent), "%s/cg", root);
+    snprintf(proc_dir, sizeof(proc_dir), "%s/proc", root);
+    snprintf(cg_dir, sizeof(cg_dir), "%s/cg", root);
+    TG_CHECK(mkdir(proc_dir, 0700) == 0 && mkdir(cg_dir, 0700) == 0);
 
     TG_RUN(test_counter_works);
     TG_RUN(test_no_alloc_after_init);
+    fp_run("rm -rf '%s'", root);
     return tg_test_finish();
 }

@@ -30,7 +30,7 @@ COMMON_SRC := src/common/procfs.c src/common/selfprot.c src/common/fmt.c src/com
 DAEMON_LIB_SRC := src/daemon/config.c src/daemon/policy.c src/daemon/targets.c \
                   src/daemon/scanner.c src/daemon/judge.c src/daemon/killer.c src/daemon/log.c \
                   src/daemon/sample.c src/daemon/engine.c src/daemon/loop.c src/daemon/protect.c src/daemon/match.c src/daemon/envcheck.c \
-                  src/daemon/procpick.c
+                  src/daemon/procinfo.c
 DAEMON_SRC := src/daemon/main.c
 
 DAEMON  := $(BUILD)/thrash-guard
@@ -50,12 +50,12 @@ TEST_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
                -fno-sanitize-recover=all -DTG_FIXTURE_DIR='"tests/fixtures"'
 TESTS := $(TBUILD)/test_procfs $(TBUILD)/test_fmt $(TBUILD)/test_cgscan \
          $(TBUILD)/test_config $(TBUILD)/test_policy $(TBUILD)/test_targets \
-         $(TBUILD)/test_judge $(TBUILD)/test_killer $(TBUILD)/test_engine $(TBUILD)/test_protect $(TBUILD)/test_match $(TBUILD)/test_envcheck $(TBUILD)/test_noalloc $(TBUILD)/test_log $(TBUILD)/test_procpick
+         $(TBUILD)/test_judge $(TBUILD)/test_killer $(TBUILD)/test_engine $(TBUILD)/test_protect $(TBUILD)/test_match $(TBUILD)/test_envcheck $(TBUILD)/test_noalloc $(TBUILD)/test_log $(TBUILD)/test_procinfo
 
 HDRS := $(wildcard src/common/*.h src/daemon/*.h)
 
 # 시스템 호출 실패를 넣는 테스트(tests/fault.h)는 링커가 호출을 가로채게 한다. 데몬 빌드에는 영향이 없다.
-%/test_engine %/test_targets: TEST_LDFLAGS := -Wl,--wrap=pread,--wrap=openat,--wrap=fstatat,--wrap=tg_pidfd_signal
+%/test_engine %/test_targets %/test_protect: TEST_LDFLAGS := -Wl,--wrap=pread,--wrap=openat,--wrap=fstatat,--wrap=tg_pidfd_signal
 
 # 데몬 소스는 새니타이저마다 한 번만 컴파일해 모든 테스트가 함께 링크한다.
 TEST_OBJ := $(patsubst %.c,$(TBUILD)/obj/%.o,$(COMMON_SRC) $(DAEMON_LIB_SRC))
@@ -64,12 +64,12 @@ $(TBUILD)/obj/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
 	$(TEST_CC) $(CSTD) $(WARN) $(TEST_CFLAGS) $(INC) -c -o $@ $<
 
-$(TBUILD)/test_%: tests/test_%.c $(TEST_OBJ) $(HDRS) tests/tg_test.h tests/fault.h
+$(TBUILD)/test_%: tests/test_%.c $(TEST_OBJ) $(HDRS) $(wildcard tests/*.h)
 	@mkdir -p $(@D)
 	$(TEST_CC) $(CSTD) $(WARN) $(TEST_CFLAGS) $(INC) -Itests $(TEST_LDFLAGS) -o $@ $< $(TEST_OBJ)
 
 # 무할당 시험은 malloc을 직접 가로채므로 sanitizer 없이 따로 빌드한다.
-$(TBUILD)/test_noalloc: tests/test_noalloc.c $(COMMON_SRC) $(DAEMON_LIB_SRC) tests/tg_test.h                         $(wildcard src/common/*.h src/daemon/*.h)
+$(TBUILD)/test_noalloc: tests/test_noalloc.c $(COMMON_SRC) $(DAEMON_LIB_SRC) $(wildcard tests/*.h)                         $(wildcard src/common/*.h src/daemon/*.h)
 	@mkdir -p $(@D)
 	$(TEST_CC) $(CSTD) $(WARN) -O1 -g $(INC) -Itests -o $@ $< $(COMMON_SRC) $(DAEMON_LIB_SRC)
 
@@ -102,7 +102,7 @@ $(TSBUILD)/obj/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
 	$(TEST_CC) $(CSTD) $(WARN) $(TSAN_CFLAGS) $(INC) -c -o $@ $<
 
-$(TSBUILD)/test_%: tests/test_%.c $(TSAN_OBJ) $(HDRS) tests/tg_test.h tests/fault.h
+$(TSBUILD)/test_%: tests/test_%.c $(TSAN_OBJ) $(HDRS) $(wildcard tests/*.h)
 	@mkdir -p $(@D)
 	$(TEST_CC) $(CSTD) $(WARN) $(TSAN_CFLAGS) $(INC) -Itests $(TEST_LDFLAGS) -o $@ $< $(TSAN_OBJ)
 

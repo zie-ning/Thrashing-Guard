@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """시나리오를 돌려 판정하고, 필요하면 다시 돌려 비교하고, PR 댓글을 만든다. CI가 부른다.
 
-  report.py run --scenario whole|mixed --new 커밋 --base 커밋 --out 폴더
+  report.py run --scenario single|group --new 커밋 --base 커밋 --out 폴더
       VM에서 돌려 판정하고 <폴더>/result.json을 남긴다. 종료 코드는 judge.py와 같다(합격 0, 불합격 10, 무효 20).
   report.py comment --head 커밋 폴더...
       각 폴더의 result.json을 모아 댓글을 표준 출력에 쓴다.
@@ -18,8 +18,8 @@ import sys
 import judge as J
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCENARIOS = ("whole", "mixed")
-TITLE = {"whole": "cgroup 종료", "mixed": "프로세스 종료"}  # 댓글에 쓰는 이름
+SCENARIOS = ("single", "group")
+TITLE = {"single": "프로세스 종료", "group": "cgroup 종료"}  # 댓글에 쓰는 이름
 KO = {J.PASS: "합격", J.FAIL: "불합격", J.INVALID: "무효"}
 
 

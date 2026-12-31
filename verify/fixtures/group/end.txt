@@ -1,0 +1,6 @@
+끝 hog: 
+끝 app: 919(tg-load) 
+끝 guard: 921(tg-load) 
+데몬 active 재시작 0
+MemAvailable:     386152 kB
+OOM 없음

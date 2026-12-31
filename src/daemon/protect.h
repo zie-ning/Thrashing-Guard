@@ -1,44 +1,57 @@
 /*
- * protect.h - 보호된 cgroup 판정
+ * protect.h - 종료하지 않을 프로세스 판정
  *
- * cgroup.kill은 그 cgroup과 하위 cgroup의 모든 프로세스를 죽인다. 그래서 후보 안(하위 포함)에
- * oom_score_adj가 -1000인 프로세스가 하나라도 있으면 그 cgroup을 통째로 종료하지 않는다.
- * 커널 OOM killer가 -1000을 절대 고르지 않는 것과 같은 기준이다.
+ * 다른 프로세스의 설정은 읽기만 하고 바꾸지 않는다. 다음 중 하나면 보호한다(docs/design/process-target.md 4절).
+ *   - PID 1과 데몬 자신
+ *   - 기본 명단(TG_PROTECT_BUILTIN)이나 설정의 protect_match에 있는 서비스의 프로세스
+ *   - oom_score_adj가 -1000인 프로세스. 커널 OOM killer가 절대 고르지 않는 값이다
  *
- * 표에 담을 때 한 번, 종료 직전에 한 번 확인하고 종료 직전의 결과를 따른다. 종료 직전에 확인하지 못했으면
- * 담을 때의 결과를 쓴다(docs/design/scan-on-pressure.md 3절). 확인하지 못하는 경우는 cgroup.procs나
- * 하위 폴더를 열 수 없을 때, 프로세스 값을 읽을 수 없을 때(프로세스가 그 사이 사라진 경우는 제외),
- * 하위 cgroup이 깊이 상한을 넘을 때, 시간 예산을 넘겼을 때다.
- *
- * 스캔 스레드와 메인 스레드에서 도는 코드다. 힙 할당과 stdio를 쓰지 않는다. 스캔 스레드의 스택이 64 KiB라
- * 단계마다 쓰는 버퍼(약 2 KiB)와 깊이 상한을 맞춰 두었다.
+ * 서비스는 /proc/<pid>/cgroup의 경로에서 알아낸다. 프로세스 이름과 달리 프로그램이 스스로 바꿀 수 없다.
+ * 힙 할당과 stdio를 쓰지 않는다.
  */
 #ifndef TG_PROTECT_H
 #define TG_PROTECT_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
-#include "targets.h"
+/*
+ * 기본 명단. /system.slice 아래에만 적용한다(systemd-nspawn@*.service 같은 컨테이너는 machine.slice에 있다).
+ * 사용자별 systemd(user@*.service의 init.scope)는 넣지 않는다. 사용자가 자기 앱을 그 안으로 옮길 수 있다.
+ */
+#define TG_PROTECT_BUILTIN "systemd-*.service,dbus.service,dbus-broker.service,ssh.service,sshd.service"
 
-#define TG_PROTECT_MAX_DEPTH 8 /* 후보 아래로 따라 내려가는 최대 단계 (임시) */
+#define TG_UNIT_CAP 80             /* 로그용 서비스 이름 용량. docker-<64자>.scope가 들어간다 */
+#define TG_PROTECT_MAX_DEPTH 8     /* 묶음 종료 전에 따라 내려가는 하위 cgroup의 최대 단계 (임시) */
 
 enum tg_protect_state {
-    TG_PROTECT_NO = 0,      /* 보호 프로세스가 없다 */
-    TG_PROTECT_YES = 1,     /* oom_score_adj가 -1000인 프로세스가 있다 */
-    TG_PROTECT_UNKNOWN = 2, /* 끝까지 확인하지 못했다. 확인한 범위에는 보호 프로세스가 없었다 */
+    TG_PROTECT_NO = 0,
+    TG_PROTECT_YES,
+    TG_PROTECT_UNKNOWN, /* 끝까지 확인하지 못했다 */
+    TG_PROTECT_GONE,    /* 프로세스가 끝났다 */
 };
 
 /*
- * parent_fd 아래 name cgroup을 확인한다. proc_fd는 /proc 디렉터리(테스트에서는 가짜 폴더)다.
- * deadline_ns(단조 시각)를 넘기면 그때까지 보호 프로세스를 찾지 못했을 때 UNKNOWN이다. 0이면 제한이 없다.
- * 시각은 프로세스와 폴더 사이에서만 보므로, 읽기 하나가 막히면 넘을 수 있다.
+ * cgroup 경로(예: "/system.slice/ssh.service")로만 판정한다. extra는 protect_match("" 가능, NULL은 안 된다).
+ * unit이 NULL이 아니면 서비스 이름을 적는다. 이름은 맨 앞부터 ".slice"를 건너뛰고 처음 나오는 요소다. 맨 뒤를
+ * 쓰면 컨테이너나 일반 사용자가 같은 이름의 cgroup을 만들어 보호받을 수 있다. 없으면 "-"다.
  */
-int tg_protect_check(int proc_fd, int parent_fd, const char *name, uint64_t deadline_ns);
+bool tg_protect_path(const char *path, size_t len, const char *extra, char *unit, size_t unit_cap);
+
+/* /proc/<pid>/cgroup 내용에서 cgroup v2 줄("0::<경로>")의 경로를 찾는다. 없으면 false. */
+bool tg_cgroup_path(const char *buf, size_t len, const char **path, size_t *plen);
+
+/* 프로세스 하나를 판정한다. unit은 위와 같다(NULL 가능). 읽는 사이 PID가 재사용됐는지는 호출자가 확인한다. */
+enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const char *extra, char *unit,
+                                         size_t unit_cap);
 
 /*
- * 표의 항목 중 아직 확인하지 못한 것(TG_PROTECT_UNKNOWN)만 보호 상태를 확인해 적는다. 새로 담은 항목과
- * 지난번에 읽지 못한 항목이다. parent를 열지 못하면 음수 errno이고 표는 건드리지 않는다.
+ * cgroup(하위 포함)을 통째로 종료해도 되는지 확인한다. 보호할 프로세스가 하나라도 있으면 YES다.
+ * want_pid를 그 안에서 보지 못했으면 다른 cgroup이거나 그 사이 옮겨진 것이므로 UNKNOWN이다.
+ * deadline_ns(단조 시각)를 넘겨도 UNKNOWN이다. 시각은 프로세스와 폴더 사이에서만 보므로 조금 넘을 수 있다.
  */
-int tg_targets_mark(struct tg_targets *t, int proc_fd, const char *parent);
+enum tg_protect_state tg_protect_cgroup(int proc_fd, int cg_fd, uint64_t want_pid, const char *extra,
+                                        uint64_t deadline_ns);
 
 #endif /* TG_PROTECT_H */

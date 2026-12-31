@@ -2,7 +2,7 @@
 # VM에서 스래싱을 한 번 일으키고 기록을 모은다. 합격인지는 정하지 않는다(judge.py가 한다).
 # 시나리오와 기준은 docs/validation/harness.md 4절에 있다. CI와 WSL에서 실행한다.
 #
-#   사용법: verify/run.sh <whole|mixed> [옵션]
+#   사용법: verify/run.sh <single|group> [옵션]
 #     --ref REF        검증할 커밋 (기본 HEAD). 커밋하지 않은 변경은 들어가지 않는다
 #     --out DIR        기록 폴더 (기본 <보관 폴더>/results/verify/<시각>-<커밋>-<시나리오>)
 #     --daemon MODE    kill(기본) | dry(종료하지 않는다. 고장 난 데몬이 불합격으로 나오는지 볼 때만 쓴다)
@@ -19,7 +19,7 @@ TG_VM_LIB=${TG_VM_LIB:-$TG_DATA/lab/vm}
 HERE="$REPO/verify"
 
 SCENARIO=${1:-}
-case "$SCENARIO" in whole|mixed) shift ;; *) sed -n '5,9s/^# \{0,3\}//p' "$0" >&2; exit 2 ;; esac
+case "$SCENARIO" in single|group) shift ;; *) sed -n '5,9s/^# \{0,3\}//p' "$0" >&2; exit 2 ;; esac
 REF=HEAD OUT="" DAEMON=kill HOG_MIB=430
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || { echo "값이 없는 옵션: $1" >&2; exit 2; }
@@ -71,24 +71,33 @@ trap cleanup EXIT
   gcc -O2 -D_GNU_SOURCE -static -o "$B/tg-load" "$HERE/load.c" &&
   gcc -O2 -static -o "$B/psirec" "$HERE/psirec.c"; } >"$OUT/build.txt" 2>&1 || { cat "$OUT/build.txt" >&2; die "빌드"; }
 
+# 비교할 main이 프로세스 단위로 바뀌기 전의 코드면 옛 설정이 필요하다
+if grep -q '"protect_match"' "$B/src/daemon/config.c"; then
+    CONF='log_path = /dev/shm/tg.log\n'
+else
+    CONF='target_parent = /sys/fs/cgroup/tgverify\ntarget_match = docker-*.scope\nlog_path = /dev/shm/tg.log\n'
+fi
+
 VM_STARTED=1
 "$VM_DIR/reset-run.sh" >"$OUT/vm.txt" 2>&1 || { cat "$OUT/vm.txt" >&2; die "VM 시작"; }
 vm_scp "$B"/{build/glibc/thrash-guard,packaging/thrash-guard.service,tg-load,psirec} /tmp/ || die "VM으로 복사"
 BOOT_SEC=$(($(date +%s) - START))
 
 log "준비: $SCENARIO, 데몬 $DAEMON, 원인 ${HOG_MIB} MiB"
-T=120 vm "sudo bash -s $SCENARIO $FLAG $HOG_MIB $RATE_MIB $HOG_SEC $SIDE_MIB $PIN_MIB" >"$OUT/setup.txt" 2>&1 <<'S' || { cat "$OUT/setup.txt" >&2; die "준비"; }
+T=120 vm "sudo bash -s $SCENARIO $FLAG $HOG_MIB $RATE_MIB $HOG_SEC $SIDE_MIB $PIN_MIB '$CONF'" >"$OUT/setup.txt" 2>&1 <<'S' || { cat "$OUT/setup.txt" >&2; die "준비"; }
 set -e
-SCENARIO=$1 FLAG=$2 HOG_MIB=$3 RATE_MIB=$4 HOG_SEC=$5 SIDE_MIB=$6 PIN_MIB=$7
+SCENARIO=$1 FLAG=$2 HOG_MIB=$3 RATE_MIB=$4 HOG_SEC=$5 SIDE_MIB=$6 PIN_MIB=$7 CONF=$8
 P=/sys/fs/cgroup/tgverify
 uname -r
 grep MemTotal /proc/meminfo
 mkdir $P; echo +memory >$P/cgroup.subtree_control
 mkdir $P/docker-{hog,app,guard}.scope
+# group: 함께 종료하라고 표시한 묶음이다. 데몬은 cgroup을 통째로 종료해야 한다
+if [ $SCENARIO = group ]; then echo 1 >$P/docker-hog.scope/memory.oom.group; fi
 
 install -m0755 /tmp/thrash-guard /usr/local/sbin/
 mkdir -p /etc/thrash-guard
-printf 'target_parent = %s\ntarget_match = docker-*.scope\nlog_path = /dev/shm/tg.log\n' $P >/etc/thrash-guard/thrash-guard.conf
+printf "$CONF" >/etc/thrash-guard/thrash-guard.conf
 sed -E "s/ --(no-)?dry-run\$/ $FLAG/" /tmp/thrash-guard.service >/etc/systemd/system/thrash-guard.service
 grep -q -- " $FLAG\$" /etc/systemd/system/thrash-guard.service
 systemctl daemon-reload; systemctl start thrash-guard; sleep 2; systemctl is-active thrash-guard
@@ -102,12 +111,13 @@ echo \$\$ >$P/docker-\$1.scope/cgroup.procs || exit 1
 echo \$2 >/proc/self/oom_score_adj || exit 1
 exec /tmp/tg-load pin --size-mib $SIDE_MIB --duration 1500
 H
-# mixed: 메인은 보호하고, 원인은 그 자식으로 띄우며 보호를 푼다
+# single: 메인은 보호하고, 원인은 그 자식으로 띄우며 보호를 푼다
+# group: 원인과 함께 종료돼야 할 작은 프로세스(sleep)를 하나 둔다. 원인만 종료하면 sleep이 남아 드러난다
 LOAD="/tmp/tg-load anon --size-mib $HOG_MIB --rate-mib $RATE_MIB --duration $HOG_SEC"
 cat >/tmp/hog.sh <<H
 #!/bin/sh
 echo \$\$ >$P/docker-hog.scope/cgroup.procs || exit 1
-if [ $SCENARIO = whole ]; then exec $LOAD; fi
+if [ $SCENARIO = group ]; then sleep 100000 & exec $LOAD; fi
 echo -1000 >/proc/\$\$/oom_score_adj
 /bin/sh -c 'echo 0 >/proc/\$\$/oom_score_adj; exec $LOAD' &
 while :; do sleep 1000; done

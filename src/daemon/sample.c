@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "procfs.h"
+#include "procinfo.h"
 
 int tg_reader_open(struct tg_reader *r, const char *psi_path, const char *io_path,
                    const char *meminfo_path)
@@ -99,20 +100,21 @@ int tg_sample_collect(struct tg_reader *r, const struct tg_targets *t, uint64_t 
         return -EINVAL;
 
     for (uint32_t i = 0; i < t->n && n < TG_MAX_TARGETS; i++) {
-        uint64_t bytes = 0;
+        uint64_t kib = 0;
 
-        rc = tg_read_fd(t->t[i].current_fd, r->buf, 64, &len);
-        if (rc == 0)
-            rc = tg_parse_u64(r->buf, len, &bytes);
-        if (rc == -ENODEV)
-            continue; /* cgroup이 지워졌다. 다음 스캔에서 표에서도 빠진다 */
+        rc = tg_read_fd(t->t[i].status_fd, r->buf, sizeof(r->buf), &len);
+        if (tg_proc_gone(rc) || (rc == 0 && !tg_status_anon(r->buf, len, &kib)))
+            continue; /* 끝났거나 이미 메모리를 내놓았다. 다음 스캔에서 표에서도 빠진다 */
         if (rc != 0)
             out->read_failed++;
-        out->cand[n].name = t->t[i].name;
-        out->cand[n].mem_bytes = rc == 0 ? bytes : 0;
+        out->cand[n].pid = t->t[i].pid;
+        out->cand[n].name = t->t[i].comm;
+        out->cand[n].unit = t->t[i].unit;
+        out->cand[n].mem_bytes = rc == 0 ? kib * 1024 : 0;
         out->cand[n].unread = rc != 0;
         out->cand[n].first_seen_ns = t->t[i].first_seen_ns;
-        out->cand[n].is_protected = t->t[i].protect != 0; /* 확인하지 못한 것도 포함한다. 로그용 */
+        out->cand[n].is_protected = t->t[i].protect == TG_PROTECT_YES;
+        out->cand[n].killed = false; /* 엔진이 채운다 */
         n++;
     }
 

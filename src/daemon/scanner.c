@@ -14,7 +14,6 @@
 #include <unistd.h>
 
 #include "mono.h"
-#include "protect.h"
 
 /* 메인이 표를 잡고 있어 건너뛰었을 때 다시 시도할 간격. 메인은 틱 하나를 처리하는 동안만 잡는다. */
 #define BUSY_RETRY_NS (20ull * 1000000ull)
@@ -40,9 +39,7 @@ static void scan_once(struct tg_scanner *s, int cur)
     int rc;
 
     s->tbl[nxt].min_bytes = atomic_load(&s->min_bytes);
-    rc = tg_targets_rebuild(&s->tbl[nxt], &s->tbl[cur], s->parent, start);
-    if (rc == 0)
-        rc = tg_targets_mark(&s->tbl[nxt], s->proc_fd, s->parent);
+    rc = tg_targets_rebuild(&s->tbl[nxt], &s->tbl[cur], s->proc_fd, start);
 
     us = (tg_now_ns() - start) / 1000ull;
     if (us > UINT_MAX)
@@ -139,15 +136,15 @@ void tg_scanner_set_min_bytes(struct tg_scanner *s, uint64_t min_bytes)
     atomic_store(&s->min_bytes, min_bytes);
 }
 
-int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match, uint64_t min_bytes,
-                     uint32_t interval_ms)
+int tg_scanner_start(struct tg_scanner *s, const char *proc_path, const char *protect_match,
+                     uint64_t min_bytes, uint32_t interval_ms)
 {
     pthread_attr_t attr;
-    size_t plen = strlen(parent);
+    size_t plen = strlen(protect_match);
     int rc;
 
     s->started = false; /* 시작에 실패한 뒤 tg_scanner_stop을 불러도 안전하도록 가장 먼저 */
-    if (plen >= sizeof(s->parent) || interval_ms == 0)
+    if (plen >= sizeof(s->protect_match) || interval_ms == 0)
         return -EINVAL;
 
     memset(&s->thread, 0, sizeof(s->thread));
@@ -165,17 +162,12 @@ int tg_scanner_start(struct tg_scanner *s, const char *parent, const char *match
     atomic_init(&s->max_scan_us, 0);
     s->proc_fd = -1;
     s->wake_fd = -1;
-    memcpy(s->parent, parent, plen + 1);
+    memcpy(s->protect_match, protect_match, plen + 1);
+    s->tbl[0].protect_match = s->protect_match;
+    s->tbl[1].protect_match = s->protect_match;
     s->interval_ms = interval_ms;
-    if (match != NULL) {
-        if (strlen(match) >= sizeof(s->match))
-            return -EINVAL;
-        memcpy(s->match, match, strlen(match) + 1);
-        s->tbl[0].match = s->match;
-        s->tbl[1].match = s->match;
-    }
 
-    s->proc_fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    s->proc_fd = open(proc_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (s->proc_fd < 0)
         return -errno;
     s->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);

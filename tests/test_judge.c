@@ -33,6 +33,7 @@ struct sim {
     uint64_t mem[NC];
     uint64_t first_seen[NC];
     bool prot[NC];
+    bool killed[NC];
     uint32_t nc;
     bool io_on;          /* io 압력 샘플을 넘긴다 */
     uint64_t io_us;      /* io full 누적 */
@@ -69,7 +70,9 @@ static struct tg_decision sim_tick(struct sim *s, uint32_t sys_pct)
     for (uint32_t i = 0; i < s->nc; i++) {
         if ((s->absent >> i) & 1u)
             continue;
+        s->cs[n].pid = 100 + i;
         s->cs[n].name = NAMES[i];
+        s->cs[n].killed = s->killed[i];
         s->cs[n].mem_bytes = s->mem[i];
         s->cs[n].first_seen_ns = s->first_seen[i];
         s->cs[n].is_protected = s->prot[i];
@@ -434,38 +437,92 @@ static void test_no_culprit_then_found(void)
     TG_CHECK_EQ_U64(s.ticks, 42);
 }
 
-/*
- * 보호 여부는 순위에 쓰지 않는다(종료 직전에 엔진이 확인한다). 종료할 수 없는 후보를 빼고 다음 후보를
- * 차례로 고를 수 있다. 종료 단위와 무관하다.
- */
-static void test_protected_is_still_ranked(void)
+/* 보호 대상과 이미 종료 신호를 보낸 후보는 건너뛰고 다음 것을 고른다 */
+static void test_unkillable_is_not_ranked(void)
 {
-    static const enum tg_kill_scope scopes[] = {TG_SCOPE_PROCESS, TG_SCOPE_CGROUP};
-
-    for (size_t k = 0; k < sizeof(scopes) / sizeof(scopes[0]); k++) {
+    for (int k = 0; k < 2; k++) {
         struct sim s;
         struct tg_decision d;
+        uint32_t n;
 
         sim_init(&s, 3);
-        s.cfg.kill_scope = scopes[k];
-        tg_judge_init(&s.j, &s.cfg);
         s.mem[0] = MIB(600);
         s.mem[1] = MIB(300);
         s.mem[2] = MIB(200);
-        s.prot[0] = true;
+        (k == 0 ? s.prot : s.killed)[0] = true;
         tg_judge_trigger(&s.j);
         d = run_until(&s, 100, 60);
         TG_CHECK(d.kind == TG_J_KILL);
-        TG_CHECK(d.cand_index == 0);
-
-        /* A를 처리하지 못하면 B, 그다음 C, 그다음은 없다 */
-        TG_CHECK(tg_judge_next(&s.j, 1u << 0, &d) == 1);
         TG_CHECK(d.cand_index == 1);
         TG_CHECK_EQ_U64(d.cand_max_bytes, MIB(300));
-        TG_CHECK(tg_judge_next(&s.j, (1u << 0) | (1u << 1), &d) == 2);
-        TG_CHECK(tg_judge_next(&s.j, 7u, &d) == -1);
+        TG_CHECK(tg_judge_stats(&s.j, &n)[0].qualified && !tg_judge_stats(&s.j, &n)[0].eligible);
+
+        /* B를 처리하지 못하면 C, 그다음은 없다 */
+        TG_CHECK(tg_judge_next(&s.j, 1u << 1, &d) == 2);
+        TG_CHECK(tg_judge_next(&s.j, (1u << 1) | (1u << 2), &d) == TG_NEXT_NONE);
         TG_CHECK(d.cand_index == 2); /* 찾지 못하면 d를 바꾸지 않는다 */
     }
+}
+
+/* 큰 것이 종료할 수 없는 것뿐이면 그 사실을 알리고 계속 지켜본다. 유예 중인 보호 대상을 기다리지도 않는다 */
+static void test_only_unkillable(void)
+{
+    struct sim s;
+    struct tg_decision d;
+
+    sim_init(&s, 2);
+    s.mem[1] = MIB(50);
+    s.prot[0] = true;
+    s.first_seen[0] = s.now;
+    tg_judge_trigger(&s.j);
+    d = run_until(&s, 100, 60);
+    TG_CHECK_EQ_U64(s.ticks, 41);
+    TG_CHECK(d.kind == TG_J_SKIP);
+    TG_CHECK(d.reason == TG_R_NO_KILLABLE);
+    s.mem[1] = MIB(300);
+    d = run_until(&s, 100, 60);
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK(d.cand_index == 1);
+}
+
+/*
+ * 큰 프로세스가 10초마다 죽고 새로 뜬다. 유예를 매번 처음부터 세면 영영 종료하지 못한다. 기다린 시간이
+ * 합쳐 30초가 되면 유예 중이어도 종료한다.
+ */
+static void test_grace_wait_is_bounded(void)
+{
+    struct sim s;
+    struct tg_decision d;
+    int held = 0;
+
+    sim_init(&s, 1);
+    tg_judge_trigger(&s.j);
+    for (int i = 0; i < 400; i++) {
+        if (i % 40 == 0)
+            s.first_seen[0] = s.now + TICK_NS;
+        d = sim_tick(&s, 60);
+        if (d.kind == TG_J_KILL)
+            break;
+        if (d.window_full)
+            held++;
+    }
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK_EQ_U64(held, 120);
+
+    /* 종료한 뒤 같은 관찰을 이어 가면 이미 기다린 시간을 다시 기다리지 않는다 */
+    s.first_seen[0] = s.now + TICK_NS;
+    tg_judge_restart(&s.j);
+    s.ticks = 0;
+    d = run_until(&s, 100, 60);
+    TG_CHECK(d.kind == TG_J_KILL);
+    TG_CHECK_EQ_U64(s.ticks, 41);
+
+    /* 새 관찰이면 처음부터 센다 */
+    s.first_seen[0] = s.now + TICK_NS;
+    tg_judge_trigger(&s.j);
+    d = run_until(&s, 100, 60);
+    TG_CHECK(d.kind == TG_J_SKIP);
+    TG_CHECK(d.reason == TG_R_GRACE);
 }
 
 static void test_grace_excludes_candidate(void)
@@ -474,7 +531,7 @@ static void test_grace_excludes_candidate(void)
     struct tg_decision d;
 
     sim_init(&s, 1);
-    s.first_seen[0] = s.now; /* 방금 생긴 컨테이너 */
+    s.first_seen[0] = s.now; /* 방금 담긴 후보 */
     tg_judge_trigger(&s.j);
 
     d = run_until(&s, 100, 60);
@@ -688,7 +745,7 @@ static void test_stale_candidate_peak_is_ignored(void)
     TG_CHECK(d.kind != TG_J_KILL);
 }
 
-static void test_recreated_cgroup_restarts_window(void)
+static void test_reused_pid_restarts_window(void)
 {
     struct sim s;
     struct tg_decision d;
@@ -698,7 +755,7 @@ static void test_recreated_cgroup_restarts_window(void)
     d = run_until(&s, 30, 10); /* 압력이 낮아 계속 관찰만 한다 */
     TG_CHECK(d.kind == TG_J_WATCHING);
 
-    /* 같은 이름으로 cgroup이 다시 만들어졌다(발견 시각이 달라짐). 옛 사용량 기록을 버린다 */
+    /* PID가 재사용됐다(발견 시각이 달라짐). 옛 사용량 기록을 버린다 */
     s.first_seen[0] = s.now - SEC(500);
     d = run_until(&s, 100, 60);
     TG_CHECK(d.kind == TG_J_SKIP);
@@ -777,6 +834,7 @@ static void test_irregular_interval(void)
      */
     sim_init(&s, 1);
     tg_judge_trigger(&s.j);
+    c.pid = 100;
     c.name = "A";
     c.mem_bytes = MIB(400);
     c.first_seen_ns = 0;
@@ -1032,6 +1090,7 @@ static void test_names(void)
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_NO_CULPRIT), "no_culprit") == 0);
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_CALM), "calm") == 0);
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_GRACE), "grace") == 0);
+    TG_CHECK(strcmp(tg_judge_reason_name(TG_R_NO_KILLABLE), "no_killable") == 0);
     TG_CHECK(strcmp(tg_judge_reason_name(TG_R_MEM_AVAILABLE), "mem_available") == 0);
     TG_CHECK(strcmp(tg_judge_kind_name(TG_J_KILL), "kill") == 0);
     TG_CHECK(strcmp(tg_judge_kind_name(TG_J_SKIP), "skip") == 0);
@@ -1058,7 +1117,9 @@ int main(void)
     TG_RUN(test_huge_memory_not_saturated);
     TG_RUN(test_long_gap_discards_window);
     TG_RUN(test_no_culprit_then_found);
-    TG_RUN(test_protected_is_still_ranked);
+    TG_RUN(test_unkillable_is_not_ranked);
+    TG_RUN(test_only_unkillable);
+    TG_RUN(test_grace_wait_is_bounded);
     TG_RUN(test_grace_excludes_candidate);
     TG_RUN(test_grace_top_holds_others);
     TG_RUN(test_late_entrant_holds_before_window_full);
@@ -1068,7 +1129,7 @@ int main(void)
     TG_RUN(test_short_gap_keeps_recent_data);
     TG_RUN(test_straddling_gap_is_conservative);
     TG_RUN(test_stale_candidate_peak_is_ignored);
-    TG_RUN(test_recreated_cgroup_restarts_window);
+    TG_RUN(test_reused_pid_restarts_window);
     TG_RUN(test_candidate_disappears);
     TG_RUN(test_unread_candidate_uses_history);
     TG_RUN(test_irregular_interval);

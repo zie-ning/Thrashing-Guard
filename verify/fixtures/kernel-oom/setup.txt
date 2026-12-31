@@ -2,5 +2,6 @@
 active
 /usr/local/sbin/thrash-guard --config /etc/thrash-guard/thrash-guard.conf --no-dry-run 
 proc hog 1074 tg-load adj=0 ppid=1
+proc hog 1075 sleep adj=0 ppid=1074
 proc app 918 tg-load adj=0 ppid=1
 proc guard 920 tg-load adj=-1000 ppid=1

@@ -3,7 +3,7 @@
  *
  * 시작 순서: 신호 막기(스레드 생성 전) -> 설정 -> 로그 시작 -> 자기 보호 -> 스캔 스레드 시작
  *           -> 엔진 -> PSI 트리거 등록 -> 이벤트 루프.
- * target_parent를 열지 못하거나 트리거 등록에 실패하면 시작을 거부한다(안전장치가 켜진 척하지 않기 위해).
+ * 실행 환경이 맞지 않거나 트리거 등록에 실패하면 시작을 거부한다(안전장치가 켜진 척하지 않기 위해).
  *
  * 이 파일은 초기화 단계라 stdio를 쓴다. 핵심 경로(이벤트 루프 이후)에서는 쓰지 않는다.
  */
@@ -19,6 +19,7 @@
 #include "engine.h"
 #include "envcheck.h"
 #include "loop.h"
+#include "protect.h"
 #include "procfs.h"
 #include "scanner.h"
 #include "selfprot.h"
@@ -38,7 +39,7 @@ static void usage(FILE *out)
     fputs("사용법: thrash-guard [옵션]\n"
           "  --config <경로>   설정 파일 (key=value). 없으면 기본값만 쓴다\n"
           "  --dry-run         판단만 기록하고 종료는 하지 않는다 (기본)\n"
-          "  --no-dry-run      실제로 cgroup을 종료한다\n"
+          "  --no-dry-run      실제로 프로세스를 종료한다\n"
           "  --foreground      (호환용) 현재는 항상 전면에서 실행한다\n"
           "  --help            이 도움말\n",
           out);
@@ -49,8 +50,8 @@ static void print_config(const struct tg_config *c, bool foreground)
     fprintf(stderr,
             "thrash-guard 유효 설정:\n"
             "  모드: %s%s\n"
-            "  target_parent=%s\n"
-            "  target_match=%s\n"
+            "  보호(기본): %s\n"
+            "  보호(protect_match): %s\n"
             "  trigger: full %u/%u us\n"
             "  판단: 최근 %u초 평균 full >= %u%% (샘플 %u ms, %u칸)\n"
             "  io 경로: 평균 io full >= %u%% 이고 가용 메모리 <= %u%% (0이면 끔)\n"
@@ -58,7 +59,8 @@ static void print_config(const struct tg_config *c, bool foreground)
             "  로그: %s (링버퍼 %u KiB)\n"
             "  자기 보호: mlock=%s, oom_score_adj=%d\n",
             c->dry_run ? "dry-run (종료하지 않음)" : "실제 종료",
-            foreground ? ", foreground" : "", c->target_parent, c->target_match,
+            foreground ? ", foreground" : "", TG_PROTECT_BUILTIN,
+            c->protect_match[0] != '\0' ? c->protect_match : "없음",
             (unsigned)c->trigger_stall_us, (unsigned)c->trigger_window_us,
             (unsigned)c->sustain_sec, (unsigned)c->full_pct, (unsigned)c->sample_interval_ms,
             (unsigned)tg_config_window_samples(c), (unsigned)c->io_full_pct, (unsigned)c->io_mem_avail_pct,
@@ -93,7 +95,6 @@ static void log_msg(enum tg_log_level lv, const char *msg)
     }
 }
 
-/* 데몬 본체. 시작 단계의 오류는 stderr로 알리고 시작을 거부한다. */
 /* 후보 표에 담을 최소 크기: 전체 메모리의 pct%. 종료 자격(judge)과 같은 올림 기준이다 */
 static int read_min_bytes(uint32_t pct, uint64_t *out)
 {
@@ -118,33 +119,43 @@ static int read_min_bytes(uint32_t pct, uint64_t *out)
     return 0;
 }
 
-/*
- * 이름이 맞는 cgroup 하나를 크기와 상관없이 찾는다. 후보 표는 큰 것만 담으므로, 표가 비었다고
- * 후보가 없는 것은 아니다.
- */
-static bool find_named_child(const struct tg_config *cfg, char *name, size_t cap)
+/* 보호 명단을 남긴다. 추가 명단은 한 줄에 다 들어가지 않을 수 있어 쉼표에서 나눈다. */
+static void log_protect_list(const char *extra)
 {
-    static struct tg_targets probe;
-    bool found = false;
+    struct tg_buf b;
 
-    tg_targets_init(&probe);
-    probe.match = cfg->target_match;
-    if (tg_targets_rebuild(&probe, NULL, cfg->target_parent, 0) == 0 && probe.n > 0) {
-        snprintf(name, cap, "%s", probe.t[0].name);
-        found = true;
+    if (tg_log_begin(&g_log, TG_LOG_INFO, &b)) {
+        tg_buf_str(&b, "protect");
+        tg_buf_kv_str(&b, "builtin", TG_PROTECT_BUILTIN);
+        tg_log_end(&g_log, &b);
     }
-    tg_targets_release(&probe, NULL);
-    return found;
+    while (*extra != '\0') {
+        char part[200];
+        size_t n = strlen(extra);
+
+        if (n >= sizeof(part)) {
+            n = sizeof(part) - 1;
+            while (extra[n - 1] != ',') /* 패턴은 최대 127자라 항상 쉼표가 있다 */
+                n--;
+        }
+        memcpy(part, extra, n);
+        part[n] = '\0';
+        extra += n;
+        if (tg_log_begin(&g_log, TG_LOG_INFO, &b)) {
+            tg_buf_str(&b, "protect");
+            tg_buf_kv_str(&b, "extra", part);
+            tg_log_end(&g_log, &b);
+        }
+    }
 }
 
+/* 데몬 본체. 시작 단계의 오류는 stderr로 알리고 시작을 거부한다. */
 static int run_daemon(const struct tg_config *cfg)
 {
     struct tg_selfprot_opts sp;
     struct tg_selfprot_result spr;
     struct tg_loop_fds fds;
     struct tg_env_report env;
-    char sample_child[TG_TARGET_NAME_CAP];
-    bool have_child = false;
     bool env_fail = false;
     uint64_t min_bytes = 0;
     int sig_fd;
@@ -180,19 +191,14 @@ static int run_daemon(const struct tg_config *cfg)
         goto fail_log;
     }
 
-    rc = tg_scanner_start(&g_scanner, cfg->target_parent, cfg->target_match, min_bytes, SCAN_INTERVAL_MS);
+    rc = tg_scanner_start(&g_scanner, "/proc", cfg->protect_match, min_bytes, SCAN_INTERVAL_MS);
     if (rc != 0) {
         fprintf(stderr, "thrash-guard: 스캔 스레드를 시작할 수 없다: %s\n", strerror(-rc));
         goto fail_log;
     }
 
-    /* 후보가 하나도 없으면 데몬은 아무것도 종료하지 못한다. 켜져 있어도 동작하지 않는 상태를 알린다. */
-    have_child = find_named_child(cfg, sample_child, sizeof(sample_child));
-    if (!have_child)
-        log_msg(TG_LOG_WARN, "no cgroup under target_parent matches target_match, nothing will be terminated");
-
     /* 실행 환경 점검: 종료 때에야 드러날 문제를 시작 때 알린다. 실제 종료 모드에서는 시작을 거부한다. */
-    tg_env_check(cfg->target_parent, have_child ? sample_child : NULL, &env);
+    tg_env_check("/sys/fs/cgroup", "/proc", &env);
     for (int i = 0; i < env.n; i++) {
         if (cfg->dry_run) {
             log_msg(TG_LOG_WARN, env.issue[i]);
@@ -207,23 +213,17 @@ static int run_daemon(const struct tg_config *cfg)
     }
 
     rc = tg_engine_init(&g_engine, cfg, &g_log, &g_scanner, "/proc/pressure/memory",
-                        "/proc/pressure/io", "/proc/meminfo");
+                        "/proc/pressure/io", "/proc/meminfo", "/proc", "/sys/fs/cgroup");
     if (rc != 0) {
-        fprintf(stderr, "thrash-guard: 엔진 초기화 실패(target_parent=%s): %s\n", cfg->target_parent,
-                strerror(-rc));
+        fprintf(stderr, "thrash-guard: 엔진 초기화 실패: %s\n", strerror(-rc));
         goto fail_scanner;
     }
 
     if (cfg->io_full_pct > 0 && g_engine.reader.io_fd < 0)
         log_msg(TG_LOG_WARN, "/proc/pressure/io unavailable, io path disabled");
 
-    /* 프로세스 단위 종료를 쓸 수 없으면 통째 종료만 한다(보호 프로세스가 섞인 후보는 건너뛴다) */
-    bool process_scope = cfg->kill_scope == TG_SCOPE_PROCESS;
-
-    if (process_scope && tg_engine_enable_process_kill(&g_engine, "/proc", "/sys/fs/cgroup") != 0) {
-        process_scope = false; /* 시작 로그에는 실제로 쓰는 범위를 남긴다 */
-        log_msg(TG_LOG_WARN, "process kill unavailable (target_parent not under /sys/fs/cgroup or /proc unreadable), cgroup kill only");
-    }
+    if (access("/run/systemd/system", F_OK) != 0)
+        log_msg(TG_LOG_WARN, "systemd is not running, services cannot be protected by name");
 
     trigger_fd = tg_psi_trigger_open(cfg->trigger_stall_us, cfg->trigger_window_us);
     if (trigger_fd < 0) {
@@ -234,10 +234,8 @@ static int run_daemon(const struct tg_config *cfg)
         goto fail_engine;
     }
 
-    if (process_scope)
-        log_msg(TG_LOG_INFO, cfg->dry_run ? "start mode=dry-run scope=process" : "start mode=kill scope=process");
-    else
-        log_msg(TG_LOG_INFO, cfg->dry_run ? "start mode=dry-run scope=cgroup" : "start mode=kill scope=cgroup");
+    log_protect_list(cfg->protect_match);
+    log_msg(TG_LOG_INFO, cfg->dry_run ? "start mode=dry-run" : "start mode=kill");
 
     fds.sig_fd = sig_fd;
     fds.trigger_fd = trigger_fd;

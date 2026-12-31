@@ -17,9 +17,10 @@ Thrash Guard의 문서 색인이다. 처음 읽는다면 **plan, design, validat
 | [design/victim-selection.md](design/victim-selection.md) | 희생자 선택: 왜 압력이 아니라 사용량인가, 규칙, 예시, 대안, 한계 |
 | [design/protection.md](design/protection.md) | 보호 설계: 필수 프로세스 보호, 데몬 자기 보호, 후보 스캔 구조 |
 | [design/candidate-table.md](design/candidate-table.md) | 후보 표에 큰 후보만 담기: 32칸 초과 문제, 규칙, 유예, 감수하는 것 |
-| [design/scan-on-pressure.md](design/scan-on-pressure.md) | 압박 신호 뒤에만 후보 찾기: 스캔 시점, 보호 확인 두 번, 종료 직전 확인을 끝내지 못했을 때 |
+| [design/scan-on-pressure.md](design/scan-on-pressure.md) | 압박 신호 뒤에만 후보 찾기: 스캔 시점, 종료 직전 보호 확인 |
 | [design/log-ringbuffer.md](design/log-ringbuffer.md) | 로그 링버퍼와 기록 스레드 |
-| [design/process-kill.md](design/process-kill.md) | 프로세스 단위 종료(구현, VM 검증 완료): 피해 범위 실측, 조건, 지표, 종료 방법, 보호 규칙 변화 |
+| [design/process-kill.md](design/process-kill.md) | 이전 방식(cgroup을 먼저 고르기)의 설계와 실측: 피해 범위, 지표를 고른 이유, Kubernetes를 뺀 이유 |
+| [design/process-target.md](design/process-target.md) | 종료 대상을 프로세스 단위로 고르기: 바꾼 이유, 순위, 내장 보호 명단, 종료 횟수, VM 확인, 한계 |
 
 ## 검증: 어떻게 확인하는가
 

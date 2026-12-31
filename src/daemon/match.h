@@ -1,8 +1,8 @@
 /*
- * match.h - cgroup 이름 패턴 (target_match)
+ * match.h - cgroup 이름 패턴 (보호 명단)
  *
  * 쉼표로 구분한 이름 패턴 목록이다. 각 패턴은 앞뒤 공백을 무시하고 '*'(아무 글자 0개 이상)만 특별하다.
- * 예: "docker-*.scope, myapp.service". 힙 할당과 stdio를 쓰지 않는다.
+ * 예: "redis-server.service, postgresql@*.service". 힙 할당과 stdio를 쓰지 않는다.
  */
 #ifndef TG_MATCH_H
 #define TG_MATCH_H

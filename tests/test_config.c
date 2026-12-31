@@ -31,15 +31,11 @@ static void test_defaults(void)
     TG_CHECK_EQ_U64(c.sample_interval_ms, 250);
     TG_CHECK_EQ_U64(c.startup_grace_sec, 30);
     TG_CHECK_EQ_U64(c.cooldown_sec, 60);
-    TG_CHECK_EQ_U64(c.max_kills_per_hour, 3);
-    TG_CHECK(c.kill_scope == TG_SCOPE_PROCESS);
+    TG_CHECK_EQ_U64(c.max_kills_per_hour, 10);
     TG_CHECK(c.dry_run);
     TG_CHECK(c.mlock);
     TG_CHECK(c.oom_score_adj == -1000);
-    TG_CHECK(strcmp(c.target_parent, "/sys/fs/cgroup/system.slice") == 0);
-    /* 기본 후보는 컨테이너 런타임의 cgroup 이름뿐이다 */
-    TG_CHECK(strstr(c.target_match, "docker-*.scope") != NULL);
-    TG_CHECK(strchr(c.target_match, ' ') == NULL);
+    TG_CHECK(strcmp(c.protect_match, "") == 0);
     TG_CHECK_EQ_U64(tg_config_window_samples(&c), 40);
     TG_CHECK(tg_config_validate(&c, &e) == 0);
 }
@@ -52,7 +48,7 @@ static void test_parse_basic(void)
                        "\n"
                        "full_pct = 20\n"
                        "  sustain_sec=5\t\n"
-                       "target_parent=/sys/fs/cgroup/test.slice\n"
+                       "protect_match = redis.service, postgresql@*.service\n"
                        "mlock=no\n"
                        "oom_score_adj=-500\n"
                        "log_path=/var/log/tg.log\n";
@@ -60,7 +56,7 @@ static void test_parse_basic(void)
     TG_CHECK(parse(text, &c, &e) == 0);
     TG_CHECK_EQ_U64(c.full_pct, 20);
     TG_CHECK_EQ_U64(c.sustain_sec, 5);
-    TG_CHECK(strcmp(c.target_parent, "/sys/fs/cgroup/test.slice") == 0);
+    TG_CHECK(strcmp(c.protect_match, "redis.service, postgresql@*.service") == 0);
     TG_CHECK(!c.mlock);
     TG_CHECK(c.oom_score_adj == -500);
     TG_CHECK(strcmp(c.log_path, "/var/log/tg.log") == 0);
@@ -143,8 +139,8 @@ static void test_bad_syntax(void)
     struct tg_config c;
     struct tg_cfg_err e;
     char longkey[80];
-    char longval[400];
-    char text[512];
+    char longval[600];
+    char text[700];
 
     TG_CHECK(parse("full_pct\n", &c, &e) == -EINVAL);
     TG_CHECK(e.line == 1);
@@ -158,9 +154,9 @@ static void test_bad_syntax(void)
     TG_CHECK(strlen(e.key) == sizeof(e.key) - 1);
 
     /* 너무 긴 문자열 값 */
-    memset(longval, '/', sizeof(longval) - 1);
+    memset(longval, 'a', sizeof(longval) - 1);
     longval[sizeof(longval) - 1] = '\0';
-    snprintf(text, sizeof(text), "target_parent=%s\n", longval);
+    snprintf(text, sizeof(text), "protect_match=%s\n", longval);
     TG_CHECK(parse(text, &c, &e) == -EINVAL);
 
     /* 오류 줄 번호: 주석·빈 줄도 센다 */
@@ -168,20 +164,18 @@ static void test_bad_syntax(void)
     TG_CHECK(e.line == 4);
 }
 
-/* 값 중간에 NUL이 있으면 뒷부분이 잘려 감시 범위가 넓어질 수 있다. 자르지 않고 거부한다 */
+/* 값 중간에 NUL이 있으면 명단의 뒷부분이 조용히 빠진다. 자르지 않고 거부한다 */
 static void test_nul_in_value(void)
 {
-    static const char match[] = "full_pct=5\ntarget_match=a*\0-only.service\n";
-    static const char path[] = "target_parent=/sys/fs/cgroup\0/x.slice\n";
+    static const char match[] = "full_pct=5\nprotect_match=a.service\0,b.service\n";
     struct tg_config c;
     struct tg_cfg_err e;
 
     tg_config_defaults(&c);
     TG_CHECK(tg_config_parse(match, sizeof(match) - 1, &c, &e) == -EINVAL);
     TG_CHECK(e.line == 2);
-    TG_CHECK(strcmp(e.key, "target_match") == 0);
-    TG_CHECK(strcmp(c.target_match, "docker-*.scope,libpod-*.scope") == 0);
-    TG_CHECK(tg_config_parse(path, sizeof(path) - 1, &c, &e) == -EINVAL);
+    TG_CHECK(strcmp(e.key, "protect_match") == 0);
+    TG_CHECK(strcmp(c.protect_match, "") == 0);
 }
 
 static void test_io_keys(void)
@@ -202,42 +196,42 @@ static void test_io_keys(void)
     TG_CHECK(parse("io_mem_avail_pct=101\n", &c, &e) == -EINVAL);
 }
 
-static void test_kill_scope(void)
+/* 없어진 키는 거부하고 무엇으로 바뀌었는지 알려 준다. 무시하면 후보를 좁혀 둔 줄 알게 된다 */
+static void test_removed_keys(void)
 {
+    static const char *const keys[] = {"target_match", "target_parent", "kill_scope"};
     struct tg_config c;
     struct tg_cfg_err e;
+    char text[64];
 
-    TG_CHECK(parse("kill_scope = cgroup\n", &c, &e) == 0);
-    TG_CHECK(c.kill_scope == TG_SCOPE_CGROUP);
-    TG_CHECK(parse("kill_scope=process\n", &c, &e) == 0);
-    TG_CHECK(c.kill_scope == TG_SCOPE_PROCESS);
-    TG_CHECK(parse("kill_scope=pod\n", &c, &e) == -EINVAL);
-    TG_CHECK(strcmp(e.key, "kill_scope") == 0);
-    TG_CHECK(parse("kill_scope=\n", &c, &e) == -EINVAL);
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        snprintf(text, sizeof(text), "full_pct=5\n%s = x\n", keys[i]);
+        TG_CHECK(parse(text, &c, &e) == -EINVAL);
+        TG_CHECK(e.line == 2);
+        TG_CHECK(strcmp(e.key, keys[i]) == 0);
+        TG_CHECK(e.msg != NULL && strstr(e.msg, "protect_match") != NULL);
+    }
 }
 
-static void test_target_match(void)
+static void test_protect_match(void)
 {
+    static const char *const bad[] = {"a,,b", "a/b", "a,"};
     struct tg_config c;
     struct tg_cfg_err e;
+    char text[64];
 
-    /* 사용자가 서비스 이름을 직접 적는다 */
-    TG_CHECK(parse("target_match = myapp.service, worker@*.service\n", &c, &e) == 0);
-    TG_CHECK(strcmp(c.target_match, "myapp.service, worker@*.service") == 0);
-    TG_CHECK(parse("target_match=*\n", &c, &e) == 0);
+    TG_CHECK(parse("protect_match = redis.service, pg@*.service\n", &c, &e) == 0);
+    TG_CHECK(tg_config_validate(&c, &e) == 0);
+    TG_CHECK(parse("protect_match=\n", &c, &e) == 0); /* 비어 있으면 기본 명단만 쓴다 */
+    TG_CHECK(tg_config_validate(&c, &e) == 0);
 
     /* 잘못된 패턴은 파싱은 되지만 검증에서 시작을 거부한다 */
-    TG_CHECK(parse("target_match=\n", &c, &e) == 0);
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    TG_CHECK(strcmp(e.key, "target_match") == 0);
-    TG_CHECK(parse("target_match=a,,b\n", &c, &e) == 0);
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    TG_CHECK(parse("target_match=a/b\n", &c, &e) == 0);
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    TG_CHECK(parse("target_match=a,\n", &c, &e) == 0);
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    TG_CHECK(parse("target_match=myapp.service\n", &c, &e) == 0);
-    TG_CHECK(tg_config_validate(&c, &e) == 0);
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        snprintf(text, sizeof(text), "protect_match=%s\n", bad[i]);
+        TG_CHECK(parse(text, &c, &e) == 0);
+        TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
+        TG_CHECK(strcmp(e.key, "protect_match") == 0);
+    }
 }
 
 static void test_dry_run_policy(void)
@@ -263,27 +257,18 @@ static void test_validate(void)
 
     tg_config_defaults(&c);
 
-    /* target_parent는 깨끗한 절대 경로여야 한다 */
-    strcpy(c.target_parent, "workload.slice");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    TG_CHECK(strcmp(e.key, "target_parent") == 0);
-    strcpy(c.target_parent, "/sys/fs/cgroup/../etc");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    strcpy(c.target_parent, "/sys/fs/cgroup/workload.slice/");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    strcpy(c.target_parent, "/sys//fs");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    strcpy(c.target_parent, "/");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    strcpy(c.target_parent, "/sys/fs/cgroup/./x");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    strcpy(c.target_parent, "/sys/fs/cgroup/a..b");
-    TG_CHECK(tg_config_validate(&c, &e) == 0);
+    /* log_path는 비어 있거나 깨끗한 절대 경로여야 한다 */
+    {
+        static const char *const bad[] = {"relative.log", "/var/../etc", "/var/log/", "/var//log", "/", "/var/./x"};
 
-    tg_config_defaults(&c);
-    strcpy(c.log_path, "relative.log");
-    TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
-    TG_CHECK(strcmp(e.key, "log_path") == 0);
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            strcpy(c.log_path, bad[i]);
+            TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
+            TG_CHECK(strcmp(e.key, "log_path") == 0);
+        }
+        strcpy(c.log_path, "/var/log/a..b");
+        TG_CHECK(tg_config_validate(&c, &e) == 0);
+    }
 
     /* stall은 window를 넘을 수 없다 (커널도 거부함, WSL 실측) */
     tg_config_defaults(&c);
@@ -368,8 +353,8 @@ int main(void)
     TG_RUN(test_bad_syntax);
     TG_RUN(test_nul_in_value);
     TG_RUN(test_io_keys);
-    TG_RUN(test_kill_scope);
-    TG_RUN(test_target_match);
+    TG_RUN(test_removed_keys);
+    TG_RUN(test_protect_match);
     TG_RUN(test_dry_run_policy);
     TG_RUN(test_validate);
     TG_RUN(test_validate_zero);

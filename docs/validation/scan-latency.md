@@ -1,5 +1,7 @@
 # cgroup 수에 따른 스캔 시간 측정
 
+> 후보가 cgroup이던 때의 측정이다. 지금은 `/proc`의 모든 프로세스를 훑으며, 그 시간은 [design/process-target.md](../design/process-target.md) 10절에 있다.
+
 > 상태: **측정했다(2026-12-24). 스캔을 최적화하지 않는다.** 이름이 맞는 cgroup이 1,000개일 때 스래싱 중 가장 오래 걸린 스캔은 37.6 ms(뺀 실행까지 합쳐도 83.1 ms)로 기준 1초에 못 미친다. 다만 1,000개 조건의 유효한 실행은 목표 3회 중 2회다(6절). 스캔 구조는 [design/scan-on-pressure.md](../design/scan-on-pressure.md)에 있다.
 
 ## 1. 알고 싶은 것
