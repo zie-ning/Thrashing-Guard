@@ -1,0 +1,63 @@
+# 최신 릴리스에 정적 링크된 glibc의 취약점을 매일 조회한다. 동작은 security/glibc_alert.py에 있다.
+#
+# - 수정판이 나왔으면 main을 다시 빌드·검증해 새 버전을 릴리스한다. 알림은 GitHub의 릴리스 메일로 간다.
+# - 릴리스하지 못했거나, 수정판이 없는 high 이상 취약점이 있으면 이슈로 알린다.
+# 한 번 알린 취약점은 다시 알리지 않고, 실패한 빌드도 저절로 다시 돌리지 않는다. 원인을 본 뒤
+# 실행 페이지에서 실패한 작업만 다시 실행한다.
+name: glibc-alert
+
+on:
+  schedule:
+    - cron: "17 0 * * *"   # 매일 09:17 (한국 시간)
+  workflow_dispatch:
+
+concurrency:
+  group: glibc-alert
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      tag: ${{ steps.scan.outputs.tag }}
+      fixes: ${{ steps.scan.outputs.fixes }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 취약점 조회
+        id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 security/glibc_alert.py scan >>"$GITHUB_OUTPUT"
+
+  release:
+    needs: scan
+    if: needs.scan.outputs.fixes != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.scan.outputs.tag }}
+      fixes: ${{ needs.scan.outputs.fixes }}
+
+  report-failure:
+    needs: [scan, release]
+    if: ${{ !cancelled() && needs.scan.outputs.fixes != '' && needs.release.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 릴리스 실패를 이슈로 알리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.scan.outputs.tag }}
+          FIXES: ${{ needs.scan.outputs.fixes }}
+        run: python3 security/glibc_alert.py failed --tag "$TAG" --fixes "$FIXES"

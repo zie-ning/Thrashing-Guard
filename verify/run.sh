@@ -4,6 +4,7 @@
 #
 #   사용법: verify/run.sh <single|group> [옵션]
 #     --ref REF        검증할 커밋 (기본 HEAD). 커밋하지 않은 변경은 들어가지 않는다
+#     --bin FILE       새로 빌드하지 않고 이 실행 파일을 검증한다. 릴리스에 올릴 파일을 확인할 때 쓴다
 #     --out DIR        기록 폴더 (기본 <보관 폴더>/results/verify/<시각>-<커밋>-<시나리오>)
 #     --daemon MODE    kill(기본) | dry(종료하지 않는다. 고장 난 데몬이 불합격으로 나오는지 볼 때만 쓴다)
 #     --hog-mib N      원인이 늘릴 메모리 (기본 430)
@@ -19,12 +20,13 @@ TG_VM_LIB=${TG_VM_LIB:-$TG_DATA/lab/vm}
 HERE="$REPO/verify"
 
 SCENARIO=${1:-}
-case "$SCENARIO" in single|group) shift ;; *) sed -n '5,9s/^# \{0,3\}//p' "$0" >&2; exit 2 ;; esac
-REF=HEAD OUT="" DAEMON=kill HOG_MIB=430
+case "$SCENARIO" in single|group) shift ;; *) sed -n '5,10s/^# \{0,3\}//p' "$0" >&2; exit 2 ;; esac
+REF=HEAD BIN="" OUT="" DAEMON=kill HOG_MIB=430
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || { echo "값이 없는 옵션: $1" >&2; exit 2; }
     case "$1" in
         --ref) REF=$2 ;;
+        --bin) BIN=$(realpath -e -- "$2") || exit 2 ;;
         --out) OUT=$2 ;;
         --daemon) DAEMON=$2 ;;
         --hog-mib) HOG_MIB=$2 ;;
@@ -67,7 +69,8 @@ cleanup() {
     rm -rf "${B:?}"
 }
 trap cleanup EXIT
-{ g archive "$COMMIT" src Makefile packaging | tar -x -C "$B" && make -s -j4 -C "$B" &&
+{ g archive "$COMMIT" src Makefile packaging | tar -x -C "$B" &&
+  if [ -n "$BIN" ]; then install -D -m0755 "$BIN" "$B/build/glibc/thrash-guard"; else make -s -j4 -C "$B"; fi &&
   gcc -O2 -D_GNU_SOURCE -static -o "$B/tg-load" "$HERE/load.c" &&
   gcc -O2 -static -o "$B/psirec" "$HERE/psirec.c"; } >"$OUT/build.txt" 2>&1 || { cat "$OUT/build.txt" >&2; die "빌드"; }
 
