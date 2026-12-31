@@ -1,34 +1,28 @@
 /*
- * killer.h - 종료 실행 (cgroup.kill 쓰기)
+ * killer.h - memory.oom.group으로 묶인 cgroup의 종료
  *
- * target_parent를 연 디렉터리 핸들과 cgroup 이름을 받아 "<이름>/cgroup.kill"에 "1"을 쓴다.
- * 커널이 그 cgroup의 모든 프로세스에 SIGKILL을 전달한다(리눅스 5.14 이상).
- * 성공은 "신호를 전달했다"까지이며 프로세스가 사라졌다는 뜻이 아니다. 해소 여부는 PSI로 본다.
+ * 보통은 프로세스 하나만 종료한다(tg_pidfd_signal). 그 프로세스의 cgroup이나 상위 cgroup에
+ * memory.oom.group=1이 있으면 운영자가 "함께 죽어야 한다"고 밝힌 것이므로 그 cgroup을 통째로 종료한다.
+ * 커널 OOM killer도 이 설정을 따른다. 이유는 docs/design/process-target.md 3.3절에 있다.
  *
- * dry-run은 이 함수가 모른다. 호출자가 dry-run이면 부르지 않는다.
- * 힙 할당과 stdio를 쓰지 않는다. 반환값은 성공 0, 실패 시 음수 errno:
- *   -EINVAL  잘못된 이름(빈 이름, '/' 포함, ".", "..", 용량 초과)
- *   -ENOENT  cgroup이 이미 없다
- *   -ENOTSUP cgroup은 있으나 cgroup.kill이 없다(커널 5.14 미만)
- *   -ESTALE  샘플링한 cgroup이 아니다(같은 이름으로 다시 만들어졌다). 종료하지 않는다
- *   -EACCES, -EPERM 등 그 밖의 값은 open·write의 errno
+ * dry-run은 이 함수들이 모른다. 힙 할당과 stdio를 쓰지 않는다.
  */
 #ifndef TG_KILLER_H
 #define TG_KILLER_H
 
-#include "targets.h"
-
-int tg_kill_cgroup(int parent_fd, const char *name);
+#include <stdint.h>
 
 /*
- * ref_fd가 0 이상이면 그 fd(샘플링할 때 열어 둔 같은 cgroup의 memory.current)와 이름으로 다시 찾은
- * cgroup의 memory.current가 같은 파일일 때만 종료한다. 샘플링한 뒤 같은 이름으로 cgroup이 다시
- * 만들어졌다면 -ESTALE을 돌려주고 쓰지 않는다. 확인과 쓰기는 같은 디렉터리 핸들로 하므로 그 사이에
- * 이름이 다른 cgroup을 가리키지 못한다.
+ * pid가 속한 경로에서 memory.oom.group=1인 가장 위의 cgroup을 찾아 연다. 호출자가 fd를 닫는다.
+ * cg_root_fd는 cgroup v2의 마운트 위치다. 묶음이 없으면 -ENOENT, 그 밖의 실패도 음수 errno다.
  */
-int tg_kill_cgroup_checked(int parent_fd, const char *name, int ref_fd);
+int tg_oom_group_open(int proc_fd, uint64_t pid, int cg_root_fd);
 
-/* dfd(cgroup 디렉터리)의 memory.current가 ref_fd와 같은 파일이면 0, 다르면 -ESTALE, 읽기 실패는 음수 errno */
-int tg_cgroup_same(int dfd, int ref_fd);
+/*
+ * cg_fd의 cgroup.kill에 "1"을 쓴다. 커널이 하위 cgroup까지 모든 프로세스에 SIGKILL을 보낸다(리눅스 5.14
+ * 이상). 성공은 신호를 전달했다는 뜻이고 프로세스가 사라졌다는 뜻이 아니다.
+ * cgroup.kill이 없으면(커널 5.14 미만) -ENOTSUP, 그 밖의 실패는 음수 errno다.
+ */
+int tg_kill_cgroup(int cg_fd);
 
 #endif /* TG_KILLER_H */

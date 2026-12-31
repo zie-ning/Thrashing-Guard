@@ -26,28 +26,15 @@
 #include <stdint.h>
 
 #define TG_CFG_PATH_CAP 256        /* 경로 문자열 용량(NUL 포함) */
-#define TG_CFG_MATCH_CAP 512      /* target_match 문자열 용량(NUL 포함) */
+#define TG_CFG_MATCH_CAP 512      /* protect_match 문자열 용량(NUL 포함) */
 #define TG_MAX_WINDOW_SAMPLES 256 /* 지속 판단 고정 배열의 최대 칸 수. 후보 32개 x 2배열이 mlock되므로 작게 둔다 */
 
-/*
- * 종료 단위. PROCESS면 후보 cgroup 안에서 원인 프로세스 하나만 종료하고, 확실하지 않으면 cgroup을 통째로
- * 종료한다. CGROUP이면 언제나 통째로 종료한다(이전 동작). docs/design/process-kill.md
- */
-enum tg_kill_scope {
-    TG_SCOPE_PROCESS = 0,
-    TG_SCOPE_CGROUP = 1,
-};
-
 struct tg_config {
-    /* 종료 대상 구역. 그 하위만 종료한다. 압박 감시는 이 cgroup이 아니라 시스템 전체의 /proc/pressure/memory로 한다 */
-    char target_parent[TG_CFG_PATH_CAP];
-
     /*
-     * 종료 후보로 삼을 하위 cgroup의 이름 패턴(쉼표로 구분, '*'만 특별). target_parent의 직계 자식 중
-     * 이름이 맞는 것만 후보가 된다. 기본값은 컨테이너 런타임의 cgroup 이름이다. 일반 서비스를 후보로
-     * 쓰려면 사용자가 서비스 이름을 직접 적는다. 모든 것을 후보로 쓰려면 "*"를 적는다.
+     * 종료하지 않을 서비스의 이름 패턴(쉼표로 구분, '*'만 특별). 비어 있으면 기본 명단만 쓴다. 기본 명단은
+     * 이 값으로 지울 수 없다(docs/design/process-target.md 4절).
      */
-    char target_match[TG_CFG_MATCH_CAP];
+    char protect_match[TG_CFG_MATCH_CAP];
 
     /* 커널 PSI 트리거: window_us 동안 stall_us 이상 멈추면 깨운다 */
     uint32_t trigger_stall_us;
@@ -69,9 +56,6 @@ struct tg_config {
     uint32_t startup_grace_sec;
     uint32_t cooldown_sec;
     uint32_t max_kills_per_hour;
-
-    /* 종료 단위(kill_scope = process | cgroup) */
-    enum tg_kill_scope kill_scope;
 
     /* 종료 여부. 설정 파일에서는 끌 수 없고 CLI --no-dry-run으로만 끈다 */
     bool dry_run;

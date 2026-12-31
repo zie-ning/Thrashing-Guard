@@ -171,41 +171,45 @@ void tg_judge_trigger(struct tg_judge *j)
     if (j->watching)
         return;
     reset_watch(j);
+    j->held_ns = 0;
     j->watching = true;
 }
 
-static struct tg_judge_slot *slot_find(struct tg_judge *j, const char *name)
+void tg_judge_restart(struct tg_judge *j)
+{
+    reset_watch(j);
+    j->watching = true;
+}
+
+static struct tg_judge_slot *slot_find(struct tg_judge *j, uint64_t pid)
 {
     for (uint32_t i = 0; i < TG_MAX_TARGETS; i++) {
-        if (j->slot[i].used && strcmp(j->slot[i].name, name) == 0)
+        if (j->slot[i].used && j->slot[i].pid == pid)
             return &j->slot[i];
     }
     return NULL;
 }
 
-static struct tg_judge_slot *slot_alloc(struct tg_judge *j, const char *name, uint64_t first_seen_ns)
+static struct tg_judge_slot *slot_alloc(struct tg_judge *j, uint64_t pid, uint64_t first_seen_ns)
 {
     for (uint32_t i = 0; i < TG_MAX_TARGETS; i++) {
         struct tg_judge_slot *s = &j->slot[i];
-        size_t n;
 
         if (s->used)
             continue;
         s->used = true;
         s->first_seen_ns = first_seen_ns;
         memset(&s->mem, 0, sizeof(s->mem));
-        n = strnlen(name, sizeof(s->name) - 1);
-        memcpy(s->name, name, n);
-        s->name[n] = '\0';
+        s->pid = pid;
         return s;
     }
     return NULL;
 }
 
-static bool in_sample(const struct tg_sample *s, uint32_t nc, const char *name)
+static bool in_sample(const struct tg_sample *s, uint32_t nc, uint64_t pid)
 {
     for (uint32_t i = 0; i < nc; i++) {
-        if (strcmp(s->cand[i].name, name) == 0)
+        if (s->cand[i].pid == pid)
             return true;
     }
     return false;
@@ -242,6 +246,7 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
 
     memset(st, 0, sizeof(*st));
     st->is_protected = c->is_protected;
+    st->killed = c->killed;
     st->in_grace = tg_policy_in_grace(c->first_seen_ns, s->now_ns, j->grace_sec);
     if (sl == NULL || sl->mem.filled == 0)
         return;
@@ -292,7 +297,7 @@ static void fill_stat(const struct tg_judge *j, const struct tg_judge_slot *sl,
     st->growth_bytes = max_kib > first_kib ? (max_kib - first_kib) * 1024 : 0;
     st->qualified = (st->ready || st->in_grace) &&
                     max_kib * 100 >= total_kib * j->min_size_pct && total_kib > 0;
-    st->eligible = st->qualified && !st->in_grace;
+    st->eligible = st->qualified && !st->in_grace && !st->is_protected && !st->killed;
     st->growing = st->growth_bytes / 1024 * 100 >= total_kib * j->min_growth_pct && total_kib > 0;
 }
 
@@ -307,8 +312,8 @@ static bool better(const struct tg_cand_stat *a, const struct tg_cand_stat *b)
 }
 
 /*
- * exclude에 표시하지 않은 후보 중 1등. 없으면 -1. 유예 중인 것도 순위에 넣으므로, 종료하기 전에
- * in_grace를 확인해야 한다(1등이 유예 중이면 다음 것을 대신 고르지 않는다).
+ * exclude에 표시하지 않은, 종료할 수 있는 후보 중 1등. 없으면 -1. 유예 중인 것도 순위에 넣으므로, 종료하기
+ * 전에 must_hold를 확인해야 한다(1등이 유예 중이면 다음 것을 대신 고르지 않는다).
  */
 static int32_t pick_best(const struct tg_judge *j, uint32_t nc, uint32_t exclude)
 {
@@ -317,12 +322,25 @@ static int32_t pick_best(const struct tg_judge *j, uint32_t nc, uint32_t exclude
     for (uint32_t i = 0; i < nc; i++) {
         const struct tg_cand_stat *st = &j->stat[i];
 
-        if (!st->qualified || (exclude & (1u << i)) != 0)
+        if (!st->qualified || st->is_protected || st->killed || (exclude & (1u << i)) != 0)
             continue;
         if (best < 0 || better(st, &j->stat[best]))
             best = (int32_t)i;
     }
     return best;
+}
+
+/*
+ * 1등이 유예 중이라 기다려야 하면 true. 기다린 시간을 이번 관찰의 합에 더하고, 합이 grace_sec에 닿으면
+ * 유예 중이어도 더 기다리지 않는다. 틱마다 여러 번 불려도 한 번만 더한다.
+ */
+static bool must_hold(struct tg_judge *j, int32_t best)
+{
+    if (!j->stat[best].in_grace || j->held_ns >= (uint64_t)j->grace_sec * 1000000000ull)
+        return false;
+    j->held_ns += j->tick_dt_ns;
+    j->tick_dt_ns = 0;
+    return true;
 }
 
 int32_t tg_judge_next(struct tg_judge *j, uint32_t exclude, struct tg_decision *d)
@@ -331,7 +349,7 @@ int32_t tg_judge_next(struct tg_judge *j, uint32_t exclude, struct tg_decision *
 
     if (best < 0)
         return TG_NEXT_NONE;
-    if (j->stat[best].in_grace) {
+    if (must_hold(j, best)) {
         j->watching = true; /* 종료 결정을 내며 끝낸 관찰을 되살린다. 윈도는 그대로다 */
         return TG_NEXT_HOLD;
     }
@@ -358,6 +376,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
     enum tg_judge_path path = TG_PATH_NONE;
     int32_t best = -1;
     uint32_t ready_count = 0;
+    uint32_t qualified_count = 0;
 
     memset(&d, 0, sizeof(d));
     d.cand_index = -1;
@@ -375,8 +394,9 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
      * 시간보다 길면(긴 지연, 샘플 읽기 실패 뒤) 윈도의 옛 자료가 최근 10초를 대표하지 못하므로
      * 윈도를 모두 버리고 이번 샘플을 새 기준점으로 삼는다.
      */
+    j->tick_dt_ns = j->sys_has_prev && s->now_ns > j->sys_prev_now_ns ? s->now_ns - j->sys_prev_now_ns : 0;
     if (j->sys_has_prev) {
-        uint64_t dt_us = s->now_ns > j->sys_prev_now_ns ? (s->now_ns - j->sys_prev_now_ns) / 1000 : 0;
+        uint64_t dt_us = j->tick_dt_ns / 1000;
 
         if (dt_us > j->span_us) {
             reset_windows(j);
@@ -384,7 +404,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
         }
     }
     if (j->sys_has_prev) {
-        uint64_t dt_us = s->now_ns > j->sys_prev_now_ns ? (s->now_ns - j->sys_prev_now_ns) / 1000 : 0;
+        uint64_t dt_us = j->tick_dt_ns / 1000;
 
         win_push(&j->sys_full, j->nsamples, sat32(delta(s->sys_full_total_us, j->sys_prev_total_us)));
         win_push(&j->io_full, j->nsamples, io_on ? sat32(delta(s->io_full_total_us, j->io_prev_total_us)) : 0);
@@ -399,22 +419,22 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
 
     /* 이번 샘플에 없는(사라진) 후보의 상태는 버린다. 다시 나타나면 처음부터 쌓는다. */
     for (uint32_t i = 0; i < TG_MAX_TARGETS; i++) {
-        if (j->slot[i].used && !in_sample(s, nc, j->slot[i].name))
+        if (j->slot[i].used && !in_sample(s, nc, j->slot[i].pid))
             j->slot[i].used = false;
     }
 
     j->nstat = nc;
     for (uint32_t i = 0; i < nc; i++) {
         const struct tg_cand_sample *c = &s->cand[i];
-        struct tg_judge_slot *sl = slot_find(j, c->name);
+        struct tg_judge_slot *sl = slot_find(j, c->pid);
 
         if (sl != NULL && sl->first_seen_ns != c->first_seen_ns) {
-            /* 같은 이름이지만 다시 만들어진 cgroup이다. 옛 사용량 기록을 버린다 */
+            /* PID는 같지만 다른 프로세스다. 옛 사용량 기록을 버린다 */
             sl->used = false;
             sl = NULL;
         }
         if (sl == NULL)
-            sl = slot_alloc(j, c->name, c->first_seen_ns);
+            sl = slot_alloc(j, c->pid, c->first_seen_ns);
         /* 표 크기가 TG_MAX_TARGETS라 정상 입력에서는 항상 성공한다. 읽지 못했으면 지난 기록만 남긴다 */
         if (sl != NULL && !c->unread)
             memwin_push(j, &sl->mem, c->mem_bytes / 1024, s->now_ns);
@@ -435,6 +455,7 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
             io_avg = avg_x100(full_us, dt_us);
         }
     }
+    d.window_full = true;
     x100 = j->full_pct * 100;
     z100 = j->io_pct * 100;
     d.sys_avg_x100 = sys_avg;
@@ -483,14 +504,19 @@ struct tg_decision tg_judge_tick(struct tg_judge *j, const struct tg_sample *s,
 
         if (st->ready && !st->in_grace)
             ready_count++;
+        if (st->qualified)
+            qualified_count++;
     }
     best = pick_best(j, nc, 0);
 
     if (best < 0) {
-        skip_once(j, &d, ready_count > 0 ? TG_R_NO_CULPRIT : TG_R_NO_CANDIDATE);
+        if (qualified_count > 0)
+            skip_once(j, &d, TG_R_NO_KILLABLE);
+        else
+            skip_once(j, &d, ready_count > 0 ? TG_R_NO_CULPRIT : TG_R_NO_CANDIDATE);
         return d;
     }
-    if (j->stat[best].in_grace) {
+    if (must_hold(j, best)) {
         skip_once(j, &d, TG_R_GRACE);
         return d;
     }
@@ -551,6 +577,8 @@ const char *tg_judge_reason_name(enum tg_judge_reason r)
         return "no_candidate";
     case TG_R_NO_CULPRIT:
         return "no_culprit";
+    case TG_R_NO_KILLABLE:
+        return "no_killable";
     case TG_R_GRACE:
         return "grace";
     case TG_R_COOLDOWN:

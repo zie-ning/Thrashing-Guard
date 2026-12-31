@@ -1,4 +1,6 @@
-# 프로세스 단위 종료 설계
+# 프로세스 단위 종료 설계 (이전 방식)
+
+> **지금 쓰지 않는 설계다.** cgroup을 먼저 고르고 그 안에서 프로세스를 고르던 방식이며, 모든 프로세스에서 바로 고르는 [process-target.md](process-target.md)로 바꿨다. `kill_scope`, `target_match`, `target_parent`와 `procpick.c`는 없어졌다. 2절과 11절의 실측, 6절의 지표 선택 이유, 3절의 Kubernetes 제외 이유는 지금도 유효해 기록으로 남긴다.
 
 > 후보 cgroup 안에 프로세스가 여럿일 때 **원인 프로세스 하나만** 종료하는 방법을 설명한다. 지금의 cgroup 통째 종료는 [overview.md](overview.md) 4절, cgroup을 고르는 규칙은 [victim-selection.md](victim-selection.md), 보호 규칙은 [protection.md](protection.md)에 있다.
 > **구현했고 단위 테스트(WSL)와 VM 검증(Docker + gunicorn, 6회)을 통과했다**(11절). 임계값(절반, 1초)은 아직 임시값이고, 확인하지 못한 것은 "미확인", 추론은 "추론"으로 표시한다.

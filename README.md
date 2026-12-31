@@ -25,18 +25,26 @@
 
    <img src="docs/images/detection-flow.png" alt="메모리 압박 감지 흐름도: 잠들어 있다가 1초 평균 memory PSI가 15% 이상이면 깨어나 250 ms마다 PSI와 가용 메모리를 수집하고, 압박이 확정되면 종료 프로세스를 선택한다. PSI가 낮아지면 다시 잠든다" width="640">
 
-2. **선택:** cgroup 단위로 최근 10초 동안 메모리가 가장 많이 늘어난 후보를 먼저 고른다. 늘어난 것이 없으면 사용량이 가장 큰 것을 고른다. 전체 메모리의 10%도 쓰지 않는 후보는 뺀다.
-3. **종료:** 선택한 cgroup에서 메인이 아닌 프로세스 하나가 익명 메모리 합계의 절반 이상을 쓰면 `pidfd`로 그 프로세스만 종료한다. 그 외에는(`memory.oom.group`이 1이거나 프로세스 정보를 다 읽지 못한 경우 포함) `cgroup.kill`에 `1`을 써서 그룹 전체를 종료한다(리눅스 5.14 이상). 하나만 종료했는데 압박이 계속되면 그룹 전체를 종료한다.
+2. **선택:** 시스템의 모든 프로세스 중 보호 대상이 아니면서 전체 메모리의 10% 이상을 쓰는 것을 후보로 본다. 최근 10초 동안 메모리가 가장 많이 늘어난 것을 먼저 고르고, 늘어난 것이 없으면 사용량이 가장 큰 것을 고른다.
+3. **종료:** 고른 프로세스 하나만 `pidfd`로 종료한다. 운영자가 함께 종료하라고 표시한 cgroup(`memory.oom.group`이 1)에 있으면 `cgroup.kill`로 그 cgroup 전체를 종료한다. 종료한 뒤 10초를 새로 관찰해 압박이 계속되면 다음 후보를 종료한다. 한 시간에 10회를 넘기지 않는다.
 
-   <img src="docs/images/victim-selection-flow.png" alt="종료 대상 선택 흐름도: 전체 메모리의 10%도 쓰지 않는 cgroup을 빼고 증가량 또는 사용량이 가장 큰 cgroup을 고른 뒤 프로세스 하나 또는 cgroup 전체를 종료한다" width="520">
+   ```mermaid
+   flowchart TD
+       A["모든 프로세스"] --> B{"메모리 10% 이상이고<br/>보호 대상이 아닌가?"}
+       B -->|아니요| X["종료하지 않음"]
+       B -->|예| C["증가량이 가장 큰 것<br/>없으면 사용량이 가장 큰 것"]
+       C --> D{"memory.oom.group = 1?"}
+       D -->|아니요| E["그 프로세스만 종료"]
+       D -->|예| F["그 cgroup 전체를 종료"]
+   ```
 
-4. **보호:** systemd 설정에 `OOMScoreAdjust=-1000`이 있는 프로세스는 종료하지 않고, 그런 프로세스가 든 cgroup은 통째로 종료하지 않는다. 보호 여부는 후보를 표에 담을 때와 종료 직전에 확인한다. 직전 확인을 끝내지 못하면 담을 때의 결과를 쓰므로, 그 뒤에 뜬 보호 프로세스는 함께 종료될 수 있다([자세한 규칙](docs/design/scan-on-pressure.md#3-종료-직전-확인)). 데몬 자신도 같은 설정을 걸고, `mlockall`로 메모리를 고정하고, 초기화 후에는 메모리를 할당하지 않는다. 판단하는 메인 스레드는 스캔과 로그 쓰기를 다른 스레드에 맡겨 스래싱 중에도 기다리지 않는다.
+4. **보호:** systemd 본체와 systemd 기본 서비스, dbus, ssh는 데몬에 내장된 명단으로 보호한다. 지킬 서비스는 설정 `protect_match`에 이름을 적어 더한다. `oom_score_adj`가 -1000인 프로세스도 종료하지 않는다. 다른 프로세스의 설정은 바꾸지 않는다. 보호 여부는 종료 직전에 다시 확인하고, 확인하지 못하면 종료하지 않는다([자세한 규칙](docs/design/process-target.md#4-보호)). 데몬 자신은 `mlockall`로 메모리를 고정하고, 초기화 후에는 메모리를 할당하지 않는다. 판단하는 메인 스레드는 스캔과 로그 쓰기를 다른 스레드에 맡겨 스래싱 중에도 기다리지 않는다.
 
 설계 문서는 [docs/design/](docs/design/)에 있다.
 
 ## 검증 결과
 
-1 GiB VM(swap 없음, 디스크 처리량 약 10.9 MB/s 제한)에서 확인했다. 자세한 내용은 [docs/reports/M4-validation.md](docs/reports/M4-validation.md)에 있다.
+1 GiB VM(swap 없음, 디스크 처리량 약 10.9 MB/s 제한)에서 확인했다. 종료 대상을 cgroup 단위로 고르던 이전 버전의 결과다. 감지 방식은 그대로이고, 프로세스 단위로 바꾼 뒤의 확인은 [docs/design/process-target.md](docs/design/process-target.md) 10절에 있다. 자세한 내용은 [docs/reports/M4-validation.md](docs/reports/M4-validation.md)에 있다.
 
 - **메모리 누수(초당 4 MiB씩 증가):** 데몬을 켜면 시스템이 멈춘 뒤 18.2\~23.2초에 풀렸다. 종료하지 않는 dry-run에서는 3회 모두 5분 안에 풀리지 않았다.
 - **메모리 급증(650 MiB 한 번에):** 데몬이 7.3\~12.7초에 풀었다. 커널 OOM Killer도 7\~11초에 개입해 차이는 작았고, 커널이 먼저 종료하는 경우도 있었다.
@@ -63,12 +71,6 @@
 ```bash
 # 컴파일러(gcc)와 make를 설치한다 (Ubuntu)
 sudo apt install build-essential
-
-# 종료 후보의 부모 cgroup에 memory 컨트롤러가 켜져 있는지 확인한다 (memory가 출력돼야 한다)
-grep -w memory /sys/fs/cgroup/system.slice/cgroup.subtree_control
-# 아무것도 출력되지 않으면 여기서 멈춘다. /etc/systemd/system.conf의 [Manager]에
-# DefaultMemoryAccounting=yes를 적고 재부팅한 뒤(설정은 파일에 남아 유지된다), 위 명령에서
-# memory가 출력되는 것을 확인하고 이어서 진행한다. 없으면 실제 종료 모드는 시작을 거부한다
 
 # 소스를 컴파일해 정적 링크 실행 파일 build/glibc/thrash-guard를 만든다
 make
@@ -97,4 +99,4 @@ sudo journalctl -u thrash-guard -f
 
 서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 이미 켠 뒤에 판단만 보려면 위의 `sed` 명령을 실행하고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다. 실제 종료로 돌아갈 때는 `--dry-run`을 `--no-dry-run`으로 되돌리고 같은 명령을 실행한다.
 
-기본 종료 후보는 Docker·Podman 컨테이너다. 후보 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
+**전체 메모리의 10% 이상을 쓰는 모든 프로세스가 종료 후보다.** 지켜야 할 큰 앱(DB 등)은 시작하기 전에 설정 파일의 `protect_match`에 적는다. 종료 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.

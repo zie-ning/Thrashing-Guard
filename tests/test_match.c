@@ -1,5 +1,5 @@
 /*
- * test_match.c - cgroup 이름 패턴(target_match) 단위 테스트
+ * test_match.c - cgroup 이름 패턴(보호 명단) 단위 테스트
  */
 #include <string.h>
 

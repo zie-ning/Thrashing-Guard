@@ -1,7 +1,7 @@
 /*
- * protect.c - 보호된 cgroup 판정 구현
+ * protect.c - 종료하지 않을 프로세스 판정 구현
  *
- * 스캔 스레드(표에 담을 때)와 메인 스레드(종료 직전)에서 도는 코드다. 힙 할당과 stdio를 쓰지 않는다.
+ * 핵심 경로: 할당 금지.
  */
 #include "protect.h"
 
@@ -12,7 +12,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "match.h"
 #include "mono.h"
+#include "procinfo.h"
 
 /* linux_dirent64의 배치: d_ino(8) d_off(8) d_reclen(2) d_type(1) d_name[] */
 #define DIRENT_RECLEN_OFF 16
@@ -20,97 +22,154 @@
 #define DIRENT_NAME_OFF 19
 
 #define OOM_ADJ_PROTECTED (-1000)
-#define PID_MAX_SANE 4294967295ull
+#define CGROUP_BUF 4608 /* 경로 최대 길이(4096)와 v1이 섞인 줄 몇 개 */
+#define NAME_CAP 256    /* cgroup 이름 하나의 최대 길이 + NUL */
 
-/* "<pid>/oom_score_adj"를 만든다. 반환값은 길이. */
-static size_t proc_path(char *out, size_t cap, uint64_t pid)
+/* 경로의 다음 요소를 name에 복사한다. 더 없거나 너무 길면 false. */
+static bool next_name(const char **p, const char *end, char name[NAME_CAP])
 {
-    static const char tail[] = "/oom_score_adj";
-    char digits[24];
-    size_t nd = 0;
-    size_t n = 0;
+    const char *s = *p;
+    const char *e;
 
-    do {
-        digits[nd++] = (char)('0' + pid % 10);
-        pid /= 10;
-    } while (pid > 0 && nd < sizeof(digits));
-    /* 반복문이 이미 nd를 sizeof(digits) 이하로 막는다. 정적 분석기가 배열 경계를 알도록 한 번 더 자른다. */
-    if (nd > sizeof(digits))
-        nd = sizeof(digits);
-    if (nd + sizeof(tail) > cap)
-        return 0;
-    for (size_t i = nd; i > 0; i--)
-        out[n++] = digits[i - 1];
-    memcpy(out + n, tail, sizeof(tail));
-    return n + sizeof(tail) - 1;
-}
-
-/* 부호 있는 10진수 한 개를 읽는다. 형식이 맞으면 true. */
-static bool parse_adj(const char *buf, size_t len, long *out)
-{
-    size_t i = 0;
-    bool neg = false;
-    long v = 0;
-    bool any = false;
-
-    if (i < len && buf[i] == '-') {
-        neg = true;
-        i++;
-    }
-    for (; i < len && buf[i] >= '0' && buf[i] <= '9'; i++) {
-        v = v * 10 + (buf[i] - '0');
-        any = true;
-        if (v > 100000)
-            return false;
-    }
-    if (!any)
+    while (s < end && *s == '/')
+        s++;
+    e = s;
+    while (e < end && *e != '/')
+        e++;
+    *p = e;
+    if (e == s || (size_t)(e - s) >= NAME_CAP)
         return false;
-    for (; i < len; i++) {
-        if (buf[i] != '\n' && buf[i] != ' ' && buf[i] != '\0')
-            return false;
-    }
-    *out = neg ? -v : v;
+    memcpy(name, s, (size_t)(e - s));
+    name[e - s] = '\0';
     return true;
 }
 
-/* 프로세스 하나의 oom_score_adj를 본다. 그 사이 사라졌으면 보호 대상이 아닌 것으로 본다. */
-static int check_pid(int proc_fd, uint64_t pid, uint64_t deadline_ns)
+static bool is_slice(const char *name)
 {
-    char path[48];
-    char buf[24];
-    ssize_t n;
-    long adj;
-    int fd;
+    size_t n = strlen(name);
 
-    if (deadline_ns != 0 && tg_now_ns() >= deadline_ns)
-        return TG_PROTECT_UNKNOWN; /* 시간 예산을 넘겼다 */
-    if (proc_path(path, sizeof(path), pid) == 0)
+    return n > 6 && strcmp(name + n - 6, ".slice") == 0;
+}
+
+static void put_unit(char *unit, size_t cap, const char *name)
+{
+    size_t n = strnlen(name, cap - 1);
+
+    memcpy(unit, name, n);
+    unit[n] = '\0';
+    /* 로그 한 줄의 칸을 나누는 공백과 줄바꿈이 이름에 있으면 바꾼다 */
+    for (size_t i = 0; i < n; i++) {
+        if (unit[i] <= ' ' || unit[i] == 0x7f)
+            unit[i] = '_';
+    }
+}
+
+bool tg_protect_path(const char *path, size_t len, const char *extra, char *unit, size_t unit_cap)
+{
+    const char *end = path + len;
+    char name[NAME_CAP];
+    bool in_system = false;
+    bool first = true;
+
+    if (unit != NULL)
+        put_unit(unit, unit_cap, "-");
+    for (;;) {
+        if (!next_name(&path, end, name))
+            return false;
+        if (!is_slice(name))
+            break;
+        if (first)
+            in_system = strcmp(name, "system.slice") == 0;
+        first = false;
+    }
+    if (unit != NULL)
+        put_unit(unit, unit_cap, name);
+
+    if (in_system && tg_match_name(TG_PROTECT_BUILTIN, name))
+        return true;
+    return tg_match_name(extra, name);
+}
+
+bool tg_cgroup_path(const char *buf, size_t len, const char **path, size_t *plen)
+{
+    const char *p = buf;
+    const char *end = buf + len;
+
+    while (p < end) {
+        const char *le = memchr(p, '\n', (size_t)(end - p));
+
+        if (le == NULL)
+            le = end;
+        if (le - p > 3 && memcmp(p, "0::", 3) == 0 && p[3] == '/') {
+            *path = p + 3;
+            *plen = (size_t)(le - p) - 3;
+            return true;
+        }
+        p = le < end ? le + 1 : end;
+    }
+    return false;
+}
+
+enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const char *extra, char *unit,
+                                         size_t unit_cap)
+{
+    char buf[CGROUP_BUF];
+    const char *path;
+    size_t plen = 0;
+    size_t len = 0;
+    long adj = 0;
+    int rc;
+
+    if (unit != NULL)
+        put_unit(unit, unit_cap, "-");
+    if (pid == 1 || pid == (uint64_t)getpid())
+        return TG_PROTECT_YES;
+
+    rc = tg_proc_read(proc_fd, pid, "cgroup", buf, sizeof(buf), &len);
+    if (rc != 0)
+        return tg_proc_gone(rc) ? TG_PROTECT_GONE : TG_PROTECT_UNKNOWN;
+    if (!tg_cgroup_path(buf, len, &path, &plen))
         return TG_PROTECT_UNKNOWN;
-    do {
-        fd = openat(proc_fd, path, O_RDONLY | O_CLOEXEC);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0)
-        return (errno == ENOENT || errno == ESRCH) ? TG_PROTECT_NO : TG_PROTECT_UNKNOWN;
-    do {
-        n = read(fd, buf, sizeof(buf) - 1);
-    } while (n < 0 && errno == EINTR);
-    close(fd);
-    if (n < 0)
-        return (errno == ESRCH) ? TG_PROTECT_NO : TG_PROTECT_UNKNOWN;
-    if (!parse_adj(buf, (size_t)n, &adj))
+    if (tg_protect_path(path, plen, extra, unit, unit_cap))
+        return TG_PROTECT_YES;
+
+    rc = tg_proc_read(proc_fd, pid, "oom_score_adj", buf, sizeof(buf), &len);
+    if (rc != 0)
+        return tg_proc_gone(rc) ? TG_PROTECT_GONE : TG_PROTECT_UNKNOWN;
+    if (!tg_parse_small_int(buf, len, &adj))
         return TG_PROTECT_UNKNOWN;
     return adj == OOM_ADJ_PROTECTED ? TG_PROTECT_YES : TG_PROTECT_NO;
 }
 
-/*
- * dfd 아래 cgroup.procs를 조각으로 읽으며 프로세스마다 확인한다. 목록을 모으지 않으므로
- * 프로세스 수에 상한이 없다.
- */
-static int check_procs(int proc_fd, int dfd, uint64_t deadline_ns)
+/* ---------- 묶음 확인 ---------- */
+
+struct walk {
+    int proc_fd;
+    uint64_t want_pid;
+    const char *extra;
+    uint64_t deadline_ns;
+    bool saw_want;
+};
+
+static enum tg_protect_state walk_pid(struct walk *w, uint64_t pid)
+{
+    enum tg_protect_state r;
+
+    if (tg_now_ns() >= w->deadline_ns)
+        return TG_PROTECT_UNKNOWN;
+    if (pid == w->want_pid)
+        w->saw_want = true;
+    r = tg_protect_process(w->proc_fd, pid, w->extra, NULL, 0);
+    return r == TG_PROTECT_GONE ? TG_PROTECT_NO : r;
+}
+
+/* cgroup.procs를 조각으로 읽으며 프로세스마다 확인한다. 목록을 모으지 않으므로 수에 상한이 없다. */
+static enum tg_protect_state walk_procs(struct walk *w, int dfd)
 {
     char buf[1024];
     uint64_t pid = 0;
     bool in_num = false;
+    enum tg_protect_state r = TG_PROTECT_NO;
     int fd;
 
     do {
@@ -119,76 +178,57 @@ static int check_procs(int proc_fd, int dfd, uint64_t deadline_ns)
     if (fd < 0)
         return TG_PROTECT_UNKNOWN;
 
-    for (;;) {
+    while (r == TG_PROTECT_NO) {
         ssize_t n = read(fd, buf, sizeof(buf));
 
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            close(fd);
-            return TG_PROTECT_UNKNOWN;
-        }
-        if (n == 0)
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            r = TG_PROTECT_UNKNOWN;
+        if (n <= 0)
             break;
-        for (ssize_t i = 0; i < n; i++) {
-            char c = buf[i];
-
-            if (c >= '0' && c <= '9') {
-                pid = pid * 10 + (uint64_t)(c - '0');
+        for (ssize_t i = 0; i < n && r == TG_PROTECT_NO; i++) {
+            if (buf[i] >= '0' && buf[i] <= '9' && pid <= INT32_MAX) {
+                pid = pid * 10 + (uint64_t)(buf[i] - '0');
                 in_num = true;
-                if (pid > PID_MAX_SANE) {
-                    close(fd);
-                    return TG_PROTECT_UNKNOWN;
-                }
-            } else if (c == '\n') {
-                if (in_num) {
-                    int r = check_pid(proc_fd, pid, deadline_ns);
-
-                    if (r != TG_PROTECT_NO) {
-                        close(fd);
-                        return r;
-                    }
-                }
+            } else if (buf[i] == '\n' && in_num) {
+                r = walk_pid(w, pid);
                 pid = 0;
                 in_num = false;
             } else {
-                close(fd);
-                return TG_PROTECT_UNKNOWN; /* 예상하지 못한 형식 */
+                r = TG_PROTECT_UNKNOWN; /* 예상하지 못한 형식 */
             }
         }
     }
     close(fd);
-    return in_num ? check_pid(proc_fd, pid, deadline_ns) : TG_PROTECT_NO;
+    if (r == TG_PROTECT_NO && in_num)
+        r = walk_pid(w, pid);
+    return r;
 }
 
-static int check_dir(int proc_fd, int dfd, int depth, uint64_t deadline_ns)
+static enum tg_protect_state walk_dir(struct walk *w, int dfd, int depth)
 {
     char buf[2048];
-    int r = check_procs(proc_fd, dfd, deadline_ns);
+    enum tg_protect_state r = walk_procs(w, dfd);
 
-    if (r != TG_PROTECT_NO)
-        return r;
-
-    for (;;) {
+    while (r == TG_PROTECT_NO) {
         long n = syscall(SYS_getdents64, dfd, buf, sizeof(buf));
-        long off = 0;
 
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
             return TG_PROTECT_UNKNOWN;
-        }
         if (n == 0)
-            return TG_PROTECT_NO;
+            break;
 
-        while (off < n) {
+        for (long off = 0; off < n && r == TG_PROTECT_NO;) {
             uint16_t reclen;
             unsigned char type;
             const char *name;
             int sub;
 
-            if (deadline_ns != 0 && tg_now_ns() >= deadline_ns)
-                return TG_PROTECT_UNKNOWN; /* 빈 하위 cgroup이 많아도 예산을 지킨다 */
+            if (tg_now_ns() >= w->deadline_ns)
+                return TG_PROTECT_UNKNOWN; /* 빈 하위 cgroup이 많아도 시간 제한을 지킨다 */
             if (n - off < DIRENT_NAME_OFF + 1)
                 return TG_PROTECT_UNKNOWN;
             memcpy(&reclen, buf + off + DIRENT_RECLEN_OFF, sizeof(reclen));
@@ -200,11 +240,10 @@ static int check_dir(int proc_fd, int dfd, int depth, uint64_t deadline_ns)
 
             if (type != DT_DIR && type != DT_UNKNOWN)
                 continue;
-            if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
                 continue;
             if (depth >= TG_PROTECT_MAX_DEPTH)
                 return TG_PROTECT_UNKNOWN; /* 상한 아래에 하위 cgroup이 더 있다 */
-
             do {
                 sub = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
             } while (sub < 0 && errno == EINTR);
@@ -213,41 +252,18 @@ static int check_dir(int proc_fd, int dfd, int depth, uint64_t deadline_ns)
                     continue; /* 폴더가 아니거나 그 사이 사라졌다 */
                 return TG_PROTECT_UNKNOWN;
             }
-            r = check_dir(proc_fd, sub, depth + 1, deadline_ns);
+            r = walk_dir(w, sub, depth + 1);
             close(sub);
-            if (r != TG_PROTECT_NO)
-                return r;
         }
     }
-}
-
-int tg_protect_check(int proc_fd, int parent_fd, const char *name, uint64_t deadline_ns)
-{
-    int dfd;
-    int r;
-
-    if (proc_fd < 0 || parent_fd < 0 || name == NULL)
-        return TG_PROTECT_UNKNOWN;
-    do {
-        dfd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    } while (dfd < 0 && errno == EINTR);
-    if (dfd < 0)
-        return TG_PROTECT_UNKNOWN;
-    r = check_dir(proc_fd, dfd, 0, deadline_ns);
-    close(dfd);
     return r;
 }
 
-int tg_targets_mark(struct tg_targets *t, int proc_fd, const char *parent)
+enum tg_protect_state tg_protect_cgroup(int proc_fd, int cg_fd, uint64_t want_pid, const char *extra,
+                                        uint64_t deadline_ns)
 {
-    int dfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    struct walk w = {.proc_fd = proc_fd, .want_pid = want_pid, .extra = extra, .deadline_ns = deadline_ns};
+    enum tg_protect_state r = walk_dir(&w, cg_fd, 0);
 
-    if (dfd < 0)
-        return -errno;
-    for (uint32_t i = 0; i < t->n; i++) {
-        if (t->t[i].protect == TG_PROTECT_UNKNOWN)
-            t->t[i].protect = (uint8_t)tg_protect_check(proc_fd, dfd, t->t[i].name, 0);
-    }
-    close(dfd);
-    return 0;
+    return r == TG_PROTECT_NO && !w.saw_want ? TG_PROTECT_UNKNOWN : r;
 }

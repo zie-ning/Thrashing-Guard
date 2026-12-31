@@ -19,9 +19,6 @@
 void tg_config_defaults(struct tg_config *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
-    strcpy(cfg->target_parent, "/sys/fs/cgroup/system.slice");
-    /* Kubernetes는 범위 밖이라 그 런타임 이름은 넣지 않는다(docs/design/process-kill.md 3절) */
-    strcpy(cfg->target_match, "docker-*.scope,libpod-*.scope");
     cfg->trigger_stall_us = 150000;
     cfg->trigger_window_us = 1000000;
     cfg->full_pct = 10; /* 임시 초기값. 정상 버스트 실험으로 조정한다 */
@@ -34,8 +31,7 @@ void tg_config_defaults(struct tg_config *cfg)
     cfg->min_growth_pct = 1;
     cfg->startup_grace_sec = 30;
     cfg->cooldown_sec = 60;
-    cfg->max_kills_per_hour = 3;
-    cfg->kill_scope = TG_SCOPE_PROCESS;
+    cfg->max_kills_per_hour = 10; /* 한 번에 프로세스 하나만 종료하므로 여러 번이 필요할 수 있다 */
     cfg->dry_run = true;
     cfg->log_path[0] = '\0';
     cfg->log_ring_kb = 16;
@@ -65,8 +61,7 @@ struct field {
  * 하한은 400 ms도 통과했지만 보수적으로 500 ms로 둔다. VM 6.8 커널에서의 경계는 미확인.
  */
 static const struct field fields[] = {
-    F_STR(target_parent, TG_CFG_PATH_CAP - 1),
-    F_STR(target_match, TG_CFG_MATCH_CAP - 1),
+    F_STR(protect_match, TG_CFG_MATCH_CAP - 1),
     F_U32(trigger_stall_us, 1, 10000000),
     F_U32(trigger_window_us, 500000, 10000000),
     F_U32(full_pct, 1, 100),
@@ -85,6 +80,8 @@ static const struct field fields[] = {
     F_BOOL(mlock),
     F_I32(oom_score_adj, -1000, 1000),
 };
+
+static const char *const removed[] = {"target_parent", "target_match", "kill_scope"};
 
 /* ---------- 오류 기록 ---------- */
 
@@ -195,7 +192,7 @@ static int set_field(struct tg_config *cfg, const struct field *f, const char *v
         size_t n = (size_t)(vend - v);
         if ((int64_t)n > f->max)
             return fail(err, -EINVAL, "문자열이 너무 길다");
-        /* NUL 뒤는 쓰이지 않으므로 받아들이면 target_match가 적힌 것보다 넓어질 수 있다 */
+        /* NUL 뒤는 쓰이지 않으므로 받아들이면 protect_match의 뒷부분이 조용히 빠질 수 있다 */
         if (memchr(v, '\0', n) != NULL)
             return fail(err, -EINVAL, "문자열에 NUL 문자가 있다");
         memcpy(dst, v, n);
@@ -248,14 +245,12 @@ static int parse_line(const char *p, const char *le, struct tg_config *cfg,
         return fail(err, -EINVAL, "값은 yes 또는 no여야 한다");
     }
 
-    if (klen == strlen("kill_scope") && memcmp(p, "kill_scope", klen) == 0) {
-        if (token_eq(v, vend, "process"))
-            cfg->kill_scope = TG_SCOPE_PROCESS;
-        else if (token_eq(v, vend, "cgroup"))
-            cfg->kill_scope = TG_SCOPE_CGROUP;
-        else
-            return fail(err, -EINVAL, "값은 process 또는 cgroup이어야 한다");
-        return 0;
+    /* 없어진 키. 조용히 무시하면 후보를 좁혀 둔 줄 알고 있던 서비스가 종료될 수 있다 */
+    for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) {
+        if (klen == strlen(removed[i]) && memcmp(p, removed[i], klen) == 0)
+            return fail(err, -EINVAL,
+                        "없어진 설정이다. 이제 모든 프로세스가 종료 후보다. 이 줄을 지우고 "
+                        "종료하면 안 되는 서비스를 protect_match에 적는다");
     }
 
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
@@ -348,13 +343,9 @@ int tg_config_validate(const struct tg_config *cfg, struct tg_cfg_err *err)
         err->msg = NULL;
     }
 
-    if (!path_is_clean_absolute(cfg->target_parent)) {
-        set_key(err, "target_parent", strlen("target_parent"));
-        return fail(err, -EINVAL, "절대 경로여야 하고 빈 요소, '.', '..'를 포함할 수 없다");
-    }
-    if (!tg_match_valid(cfg->target_match)) {
-        set_key(err, "target_match", strlen("target_match"));
-        return fail(err, -EINVAL, "쉼표로 구분한 이름 패턴이어야 한다(빈 패턴, '/', 127자 초과는 안 된다)");
+    if (cfg->protect_match[0] != '\0' && !tg_match_valid(cfg->protect_match)) {
+        set_key(err, "protect_match", strlen("protect_match"));
+        return fail(err, -EINVAL, "비어 있거나 쉼표로 구분한 이름 패턴이어야 한다(빈 패턴, '/', 127자 초과는 안 된다)");
     }
     if (cfg->log_path[0] != '\0' && !path_is_clean_absolute(cfg->log_path)) {
         set_key(err, "log_path", strlen("log_path"));
