@@ -17,10 +17,9 @@ static bool path(const char *p, const char *extra, const char *want_unit)
     char unit[TG_UNIT_CAP];
     bool r = tg_protect_path(p, strlen(p), extra, unit, sizeof(unit));
 
-    if (strcmp(unit, want_unit) != 0) {
+    if (strcmp(unit, want_unit) != 0)
         fprintf(stderr, "  %s: unit=%s, 기대값 %s\n", p, unit, want_unit);
-        TG_CHECK(!"서비스 이름이 다르다");
-    }
+    TG_CHECK(strcmp(unit, want_unit) == 0);
     return r;
 }
 
