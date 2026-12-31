@@ -202,7 +202,7 @@ static void test_no_alloc_after_init(void)
     o.nslots = 64;
     o.sink = count_sink;
     TG_CHECK(tg_log_open(&lg, &o) == 0);
-    TG_CHECK(tg_scanner_start(&sc, proc_dir, "", 0, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
+    TG_CHECK(tg_scanner_start(&sc, proc_dir, &FP_NO_EXTRA, 0, 50) == 0); /* 관찰 중 50 ms마다 재스캔 */
     TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, io_path, mem_path, proc_dir, cg_dir) == 0);
     now = tg_now_ns();
     sleep_ms(100); /* 스레드가 자리를 잡게 한다 */

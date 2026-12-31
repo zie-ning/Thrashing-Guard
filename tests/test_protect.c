@@ -99,9 +99,18 @@ static void test_cgroup_file(void)
     TG_CHECK(!tg_cgroup_path("0::", 3, &path_out, &n));
 }
 
-static uint64_t proc(uint64_t pid, const char *extra)
+static uint64_t proc(uint64_t pid, const char *match)
 {
-    return tg_protect_process(proc_fd, pid, extra, NULL, 0);
+    const struct tg_protect_extra extra = {match, ""};
+
+    return tg_protect_process(proc_fd, pid, &extra, NULL, 0);
+}
+
+static uint64_t named(uint64_t pid, const char *names)
+{
+    const struct tg_protect_extra extra = {"", names};
+
+    return tg_protect_process(proc_fd, pid, &extra, NULL, 0);
 }
 
 static void test_process(void)
@@ -121,8 +130,37 @@ static void test_process(void)
     TG_CHECK_EQ_U64(proc(1, ""), TG_PROTECT_YES);                  /* 파일을 읽지 않아도 안다 */
     TG_CHECK_EQ_U64(proc((uint64_t)getpid(), ""), TG_PROTECT_YES); /* 데몬 자신 */
     TG_CHECK_EQ_U64(proc(999001, ""), TG_PROTECT_GONE);
-    TG_CHECK_EQ_U64(tg_protect_process(proc_fd, 100, "", unit, sizeof(unit)), TG_PROTECT_NO);
+    TG_CHECK_EQ_U64(tg_protect_process(proc_fd, 100, &FP_NO_EXTRA, unit, sizeof(unit)), TG_PROTECT_NO);
     TG_CHECK(strcmp(unit, "app.service") == 0);
+}
+
+static void test_process_name(void)
+{
+    const char *scope = "/user.slice/user-1000.slice/session-1.scope";
+
+    fp_proc(proc_dir, 120, "myserver", 1, scope, 0);
+    fp_proc(proc_dir, 121, "my app", 1, scope, 0);
+    fp_proc(proc_dir, 122, "myserver", 1, "/system.slice/docker-1a2b.scope", 0);
+
+    TG_CHECK_EQ_U64(named(120, "myserver"), TG_PROTECT_YES);
+    TG_CHECK_EQ_U64(named(120, "db, my*"), TG_PROTECT_YES);
+    TG_CHECK_EQ_U64(named(120, "server"), TG_PROTECT_NO); /* 전체가 맞아야 한다 */
+    TG_CHECK_EQ_U64(named(120, "MyServer"), TG_PROTECT_NO);
+    TG_CHECK_EQ_U64(named(120, ""), TG_PROTECT_NO);
+    TG_CHECK_EQ_U64(named(121, "my app"), TG_PROTECT_YES);
+    TG_CHECK_EQ_U64(named(121, "my_app"), TG_PROTECT_NO); /* 로그용으로 바꾼 이름과 비교하지 않는다 */
+    TG_CHECK_EQ_U64(named(122, "myserver"), TG_PROTECT_YES); /* 컨테이너 안도 이름으로 보호한다 */
+    TG_CHECK_EQ_U64(proc(120, "myserver"), TG_PROTECT_NO);   /* 두 명단은 서로 섞이지 않는다 */
+    TG_CHECK_EQ_U64(named(120, "session-1.scope"), TG_PROTECT_NO);
+
+    fault_on(FAULT_OPENAT, -1, "120/comm", ENOMEM);
+    TG_CHECK_EQ_U64(named(120, "myserver"), TG_PROTECT_UNKNOWN);
+    TG_CHECK_EQ_U64(named(120, ""), TG_PROTECT_NO); /* 명단이 없으면 이름을 읽지 않는다 */
+    fault_off();
+    fp_file(proc_dir, 120, "comm", "myserver"); /* 끝까지 읽었는지 알 수 없다 */
+    TG_CHECK_EQ_U64(named(120, "myserver"), TG_PROTECT_UNKNOWN);
+    fp_file(proc_dir, 120, "comm", "");
+    TG_CHECK_EQ_U64(named(120, "myserver"), TG_PROTECT_UNKNOWN);
 }
 
 static void test_process_unreadable(void)
@@ -141,8 +179,9 @@ static void test_process_unreadable(void)
 
 /* ---------- 묶음 확인. want는 100번이다 ---------- */
 
-static uint64_t group_by(const char *rel, uint64_t deadline)
+static uint64_t group_by(const char *rel, const char *names, uint64_t deadline)
 {
+    const struct tg_protect_extra extra = {"", names};
     char p[256];
     uint64_t r;
     int fd;
@@ -150,20 +189,21 @@ static uint64_t group_by(const char *rel, uint64_t deadline)
     snprintf(p, sizeof(p), "%s/%s", cg_dir, rel);
     fd = open(p, O_RDONLY | O_DIRECTORY);
     TG_CHECK(fd >= 0);
-    r = tg_protect_cgroup(proc_fd, fd, 100, "", deadline);
+    r = tg_protect_cgroup(proc_fd, fd, 100, &extra, deadline);
     close(fd);
     return r;
 }
 
 static uint64_t group(const char *rel)
 {
-    return group_by(rel, UINT64_MAX);
+    return group_by(rel, "", UINT64_MAX);
 }
 
 static void test_group(void)
 {
     fp_cg(cg_dir, "plain", "100\n102\n");
     TG_CHECK_EQ_U64(group("plain"), TG_PROTECT_NO);
+    TG_CHECK_EQ_U64(group_by("plain", "c", UINT64_MAX), TG_PROTECT_YES); /* 102번의 이름 */
     fp_cg(cg_dir, "adj", "100\n101"); /* 마지막 줄에 개행이 없다 */
     TG_CHECK_EQ_U64(group("adj"), TG_PROTECT_YES);
     fp_cg(cg_dir, "exited", "999001\n100\n");
@@ -183,7 +223,7 @@ static void test_group(void)
     fp_cg(cg_dir, "pod/side/helper", "103\n");
     TG_CHECK_EQ_U64(group("pod"), TG_PROTECT_YES);
 
-    TG_CHECK_EQ_U64(group_by("plain", 1), TG_PROTECT_UNKNOWN); /* 이미 지난 기한 */
+    TG_CHECK_EQ_U64(group_by("plain", "", 1), TG_PROTECT_UNKNOWN); /* 이미 지난 기한 */
 }
 
 static void test_group_depth(void)
@@ -236,6 +276,7 @@ int main(void)
     TG_RUN(test_odd_paths);
     TG_RUN(test_cgroup_file);
     TG_RUN(test_process);
+    TG_RUN(test_process_name);
     TG_RUN(test_process_unreadable);
     TG_RUN(test_group);
     TG_RUN(test_group_depth);

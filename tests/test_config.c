@@ -234,6 +234,28 @@ static void test_protect_match(void)
     }
 }
 
+static void test_protect_name(void)
+{
+    static const char *const bad[] = {"a,,b", "/opt/app", "*", "my-very-long-server"};
+    struct tg_config c;
+    struct tg_cfg_err e;
+    char text[64];
+
+    tg_config_defaults(&c);
+    TG_CHECK(strcmp(c.protect_name, "") == 0);
+    TG_CHECK(parse("protect_match = a.service\nprotect_name = myserver, worker-*\n", &c, &e) == 0);
+    TG_CHECK(tg_config_validate(&c, &e) == 0);
+    TG_CHECK(strcmp(c.protect_match, "a.service") == 0);
+    TG_CHECK(strcmp(c.protect_name, "myserver, worker-*") == 0);
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        snprintf(text, sizeof(text), "protect_name=%s\n", bad[i]);
+        TG_CHECK(parse(text, &c, &e) == 0);
+        TG_CHECK(tg_config_validate(&c, &e) == -EINVAL);
+        TG_CHECK(strcmp(e.key, "protect_name") == 0);
+    }
+}
+
 static void test_dry_run_policy(void)
 {
     struct tg_config c;
@@ -355,6 +377,7 @@ int main(void)
     TG_RUN(test_io_keys);
     TG_RUN(test_removed_keys);
     TG_RUN(test_protect_match);
+    TG_RUN(test_protect_name);
     TG_RUN(test_dry_run_policy);
     TG_RUN(test_validate);
     TG_RUN(test_validate_zero);

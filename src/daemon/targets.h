@@ -41,7 +41,7 @@ struct tg_targets {
     uint32_t skipped; /* 표가 가득 차서 빠진 후보 수 */
     uint32_t unopened; /* 이번 스캔에서 열거나 읽지 못해 빠졌을 수 있는 후보 수. 끝난 것은 세지 않는다 */
     uint64_t incomplete_ns; /* 이번 관찰에서 unopened가 이어지기 시작한 시각. 없으면 0(tg_scanner_incomplete) */
-    const char *protect_match; /* 추가 보호 명단. tg_targets_init이 ""로 둔다 */
+    struct tg_protect_extra extra; /* 추가 보호 명단. tg_targets_init이 빈 명단으로 둔다 */
     uint64_t min_bytes;  /* 새로 담을 최소 RssAnon. 0이면 크기를 보지 않는다. tg_targets_init이 0으로 둔다 */
     unsigned watch_gen;  /* 몇 번째 관찰에서 만든 표인가(tg_scanner_checked) */
 };

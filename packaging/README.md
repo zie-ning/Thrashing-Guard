@@ -16,13 +16,17 @@
 
 ```ini
 # /etc/thrash-guard/thrash-guard.conf
+# 서비스 이름
 protect_match = redis-server.service, postgresql@*.service
+# 프로세스 이름
+protect_name = myserver, worker-*
 ```
 
-- 이름은 프로세스가 실제로 속한 서비스다. `cat /proc/<pid>/cgroup`의 경로에서 `.slice`를 건너뛰고 처음 나오는 이름을 쓴다.
+- `protect_match`에는 프로세스가 실제로 속한 서비스를 적는다. `cat /proc/<pid>/cgroup`의 경로에서 `.slice`를 건너뛰고 처음 나오는 이름을 쓴다.
+- `protect_name`은 터미널이나 스크립트로 직접 실행한 프로그램에 쓴다. `cat /proc/<pid>/comm`에 나오는 이름을 적는다(15바이트까지). 이름이 같으면 모두 보호되므로 `java`, `python3`처럼 여러 앱이 함께 쓰는 이름은 적지 않고, 그런 앱은 서비스로 등록한다([자세한 규칙](../docs/design/protect-name.md)).
 - `systemd-*.service`, `dbus.service`, `dbus-broker.service`, `ssh.service`, `sshd.service`와 systemd 본체는 적지 않아도 보호한다.
-- 시작 로그의 `protect builtin=...`, `protect extra=...`에서 적용된 명단을 확인한다. 먼저 `--dry-run`으로 돌려 `judge kill` 줄에 지켜야 할 프로세스가 나오지 않는지 본다.
-- **컨테이너는 이름이 무작위라 명단에 적기 어렵다.** 만들 때 `--oom-score-adj=-1000`을 준다.
+- 시작 로그의 `protect builtin=...`, `protect extra=...`, `protect name=...`에서 적용된 명단을 확인한다. 먼저 `--dry-run`으로 돌려 `judge kill` 줄에 지켜야 할 프로세스가 나오지 않는지 본다.
+- **컨테이너의 cgroup 이름은 무작위라 `protect_match`에 적기 어렵다.** 컨테이너 안의 프로세스 이름을 `protect_name`에 적거나, 만들 때 `--oom-score-adj=-1000`을 준다.
 - 함께 종료돼야 하는 앱은 서비스에 `OOMPolicy=kill`을 적는다(cgroup의 `memory.oom.group`이 1이 된다). 그러면 cgroup을 통째로 종료한다.
 
 이전 버전의 `target_match`, `target_parent`, `kill_scope`는 없어졌다. 설정 파일에 남아 있으면 시작을 거부하므로 지운다.

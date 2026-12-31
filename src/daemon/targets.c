@@ -20,7 +20,7 @@
 void tg_targets_init(struct tg_targets *t)
 {
     memset(t, 0, sizeof(*t));
-    t->protect_match = "";
+    t->extra = (struct tg_protect_extra){"", ""};
 }
 
 const struct tg_target *tg_targets_find(const struct tg_targets *t, uint64_t pid)
@@ -227,7 +227,7 @@ int tg_targets_rebuild(struct tg_targets *next, const struct tg_targets *cur, in
     for (uint32_t i = 0; i < next->n; i++) {
         struct tg_target *e = &next->t[i];
 
-        e->protect = (uint8_t)tg_protect_process(proc_fd, e->pid, next->protect_match, e->unit, sizeof(e->unit));
+        e->protect = (uint8_t)tg_protect_process(proc_fd, e->pid, &next->extra, e->unit, sizeof(e->unit));
         /* 읽는 사이 끝나고 PID가 재사용됐으면 다른 프로세스를 본 것이다 */
         if (tg_pidfd_signal(e->pidfd, 0) == -ESRCH)
             e->protect = TG_PROTECT_GONE;

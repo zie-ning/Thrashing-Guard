@@ -253,8 +253,8 @@ static void test_protect_is_refreshed(void)
     fp_cgroup(root, kids[2], "/system.slice/db.service");
     tg_targets_init(&x);
     tg_targets_init(&y);
-    x.protect_match = "db.service";
-    y.protect_match = "db.service";
+    x.extra.match = "db.service";
+    y.extra.match = "db.service";
     TG_CHECK(tg_targets_rebuild(&x, NULL, proc_fd, 1) == 0);
     TG_CHECK_EQ_U64(x.n, 3);
     TG_CHECK_EQ_U64(get(&x, 0)->protect, TG_PROTECT_NO);
@@ -446,7 +446,7 @@ static void test_scanner(void)
     const struct tg_targets *t;
 
     mk(0, 1000);
-    TG_CHECK(tg_scanner_start(&s, root, "", 0, 20) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, &FP_NO_EXTRA, 0, 20) == 0);
     TG_CHECK_EQ_U64(tg_scanner_acquire(&s)->n, 0); /* 켤 때는 스캔하지 않는다 */
     tg_scanner_release(&s);
 
@@ -477,13 +477,16 @@ static void test_scanner(void)
 static void test_scanner_sleeps_until_needed(void)
 {
     static struct tg_scanner s;
+    const struct tg_protect_extra extra = {"app.*", "mydb"};
     const struct tg_targets *t;
     uint64_t seen_ns;
     unsigned n;
 
     mk(0, 1000);
     mk(1, 1000);
-    TG_CHECK(tg_scanner_start(&s, root, "app.*", 0, 20) == 0);
+    fp_cgroup(root, kids[1], "/user.slice/session-1.scope");
+    fp_comm(root, kids[1], "mydb");
+    TG_CHECK(tg_scanner_start(&s, root, &extra, 0, 20) == 0);
     usleep(200000);
     TG_CHECK_EQ_U64(atomic_load(&s.scans), 0); /* 평소에는 스캔하지 않는다 */
 
@@ -492,7 +495,8 @@ static void test_scanner_sleeps_until_needed(void)
     t = tg_scanner_acquire(&s);
     TG_CHECK(tg_scanner_checked(&s, t));
     TG_CHECK_EQ_U64(t->n, 2);
-    TG_CHECK_EQ_U64(get(t, 0)->protect, TG_PROTECT_YES); /* protect_match가 표까지 전달된다 */
+    TG_CHECK_EQ_U64(get(t, 0)->protect, TG_PROTECT_YES); /* 두 명단이 표까지 전달된다 */
+    TG_CHECK_EQ_U64(get(t, 1)->protect, TG_PROTECT_YES);
     seen_ns = get(t, 0)->first_seen_ns;
     tg_scanner_release(&s);
 
@@ -522,7 +526,7 @@ static void test_scanner_watch_is_immediate(void)
     static struct tg_scanner s;
 
     mk(0, 1000);
-    TG_CHECK(tg_scanner_start(&s, root, "", 0, 60000) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, &FP_NO_EXTRA, 0, 60000) == 0);
     /* 간격이 1분이어도 관찰 시작은 기다리지 않는다 */
     tg_scanner_watch(&s, true);
     TG_CHECK(wait_scans(&s, 1));
@@ -551,7 +555,7 @@ static void test_scanner_incomplete_since(void)
     uint64_t first;
 
     mk(0, 1000);
-    TG_CHECK(tg_scanner_start(&s, root, "", 0, 10) == 0);
+    TG_CHECK(tg_scanner_start(&s, root, &FP_NO_EXTRA, 0, 10) == 0);
     fault_on(FAULT_OPENAT, -1, status_path(0), ENOMEM);
     tg_scanner_watch(&s, true);
     TG_CHECK(wait_scans(&s, 1));
@@ -588,7 +592,7 @@ static void test_scanner_start_failure(void)
     struct rlimit low;
     int next = dup(0);
 
-    TG_CHECK(tg_scanner_start(&s, "/nonexistent/tg", "", 0, 20) == -ENOENT);
+    TG_CHECK(tg_scanner_start(&s, "/nonexistent/tg", &FP_NO_EXTRA, 0, 20) == -ENOENT);
     tg_scanner_stop(&s);
     TG_CHECK(next >= 0);
     close(next);
@@ -596,7 +600,7 @@ static void test_scanner_start_failure(void)
     low = old;
     low.rlim_cur = (rlim_t)next + 1; /* /proc은 열리고 eventfd는 열리지 않는다 */
     TG_CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
-    TG_CHECK(tg_scanner_start(&s, root, "", 0, 20) == -EMFILE);
+    TG_CHECK(tg_scanner_start(&s, root, &FP_NO_EXTRA, 0, 20) == -EMFILE);
     TG_CHECK(setrlimit(RLIMIT_NOFILE, &old) == 0);
     tg_scanner_stop(&s); /* 시작 실패 후 호출해도 안전 */
     TG_CHECK(!fd_open(next)); /* 열었던 것은 닫는다 */

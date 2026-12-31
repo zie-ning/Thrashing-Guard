@@ -1,5 +1,5 @@
 /*
- * match.c - cgroup 이름 패턴 구현
+ * match.c - 이름 패턴 구현
  */
 #include "match.h"
 
@@ -96,4 +96,23 @@ bool tg_match_valid(const char *patterns)
             return false;
     }
     return any;
+}
+
+bool tg_match_comm_valid(const char *patterns)
+{
+    const char *cur = patterns;
+    const char *s;
+    const char *e;
+
+    if (!tg_match_valid(patterns))
+        return false;
+    while (next_pattern(&cur, &s, &e)) {
+        size_t literal = 0;
+
+        for (; s < e; s++)
+            literal += *s != '*';
+        if (literal == 0 || literal > TG_MATCH_COMM_MAX)
+            return false;
+    }
+    return true;
 }

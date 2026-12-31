@@ -151,7 +151,7 @@ static void env_up_with(bool dry_run)
     o.nslots = 64;
     o.sink = test_sink;
     TG_CHECK(tg_log_open(&lg, &o) == 0);
-    TG_CHECK(tg_scanner_start(&sc, fake_proc, "", 0, 60000) == 0);
+    TG_CHECK(tg_scanner_start(&sc, fake_proc, &FP_NO_EXTRA, 0, 60000) == 0);
     TG_CHECK(tg_engine_init(&eng, &cfg, &lg, &sc, psi_path, use_io ? io_path : NULL, mem_path, fake_proc,
                             cg_dir) == 0);
     now_ns = tg_now_ns(); /* 후보의 발견 시각(실제 단조 시계)과 같은 시계를 쓴다 */
@@ -697,7 +697,7 @@ static void test_size_threshold_follows_mem_total(void)
     env_up_with(true);
     tg_scanner_stop(&sc);
     /* 시작 때 계산한 기준이 지금의 MemTotal에 비해 너무 크면 표가 비어 있다 */
-    TG_CHECK(tg_scanner_start(&sc, fake_proc, "", UINT64_MAX, 10) == 0);
+    TG_CHECK(tg_scanner_start(&sc, fake_proc, &FP_NO_EXTRA, UINT64_MAX, 10) == 0);
     trigger();
     ticks(1, 0); /* 엔진이 MemTotal을 읽어 기준을 고친다 */
     for (int i = 0; i < 400 && n == 0; i++) {
@@ -712,7 +712,7 @@ static void test_size_threshold_follows_mem_total(void)
 /* 가장 큰 원인이 보호 대상이면 다음 후보를 종료한다. 없으면 아무것도 종료하지 않고 로그만 남긴다 */
 static void test_protected_culprit(void)
 {
-    for (int variant = 0; variant < 4; variant++) {
+    for (int variant = 0; variant < 5; variant++) {
         bool has_next = variant != 3;
 
         env_up_with(false);
@@ -720,11 +720,16 @@ static void test_protected_culprit(void)
             set_mem(pb, MIB(300));
         if (variant == 1) {
             fp_adj(fake_proc, pa, -1000);
-        } else if (variant == 2) {
+        } else if (variant == 2 || variant == 4) {
+            struct tg_protect_extra extra = {cfg.protect_match, cfg.protect_name};
+
             /* 스캔 스레드의 명단은 시작할 때 복사하므로 다시 켠다 */
-            snprintf(cfg.protect_match, sizeof(cfg.protect_match), "%s", "A.service");
+            if (variant == 2)
+                snprintf(cfg.protect_match, sizeof(cfg.protect_match), "%s", "A.service");
+            else
+                snprintf(cfg.protect_name, sizeof(cfg.protect_name), "%s", "A");
             tg_scanner_stop(&sc);
-            TG_CHECK(tg_scanner_start(&sc, fake_proc, cfg.protect_match, 0, 60000) == 0);
+            TG_CHECK(tg_scanner_start(&sc, fake_proc, &extra, 0, 60000) == 0);
         } else {
             fp_cgroup(fake_proc, pa, "/system.slice/ssh.service");
         }
@@ -743,9 +748,9 @@ static void test_protected_culprit(void)
 static void test_protection_is_rechecked(void)
 {
     static const char *const reasons[] = {"reason=protected cand=A", "reason=unverified cand=A",
-                                          "reason=unverified cand=A"};
+                                          "reason=unverified cand=A", "reason=protected cand=A"};
 
-    for (int variant = 0; variant < 3; variant++) {
+    for (int variant = 0; variant < 4; variant++) {
         char p[256];
 
         env_up_with(false);
@@ -756,6 +761,8 @@ static void test_protection_is_rechecked(void)
             fp_cgroup(fake_proc, pa, "/system.slice/ssh.service");
         else if (variant == 1)
             fp_adj(fake_proc, pa, 999999); /* 읽을 수 없는 값 */
+        else if (variant == 3)
+            snprintf(cfg.protect_name, sizeof(cfg.protect_name), "%s", "A"); /* 스캔은 이 명단 없이 끝났다 */
         else
             TG_CHECK(unlink(p) == 0); /* 살아 있는데 소속을 알 수 없다 */
         ticks(5, FULL60_US);

@@ -214,6 +214,7 @@ static void mark_killed(struct tg_engine *e)
  */
 static int open_group(const struct tg_engine *e, uint64_t pid, const char **why)
 {
+    const struct tg_protect_extra extra = {e->cfg->protect_match, e->cfg->protect_name};
     enum tg_protect_state st;
     int fd;
 
@@ -226,7 +227,7 @@ static int open_group(const struct tg_engine *e, uint64_t pid, const char **why)
             *why = "group_unread";
         return -1;
     }
-    st = tg_protect_cgroup(e->proc_fd, fd, pid, e->cfg->protect_match, tg_now_ns() + e->check_budget_ns);
+    st = tg_protect_cgroup(e->proc_fd, fd, pid, &extra, tg_now_ns() + e->check_budget_ns);
     if (st == TG_PROTECT_NO)
         return fd;
     *why = st == TG_PROTECT_YES ? "group_protected" : "group_unverified";
@@ -252,6 +253,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     bool dry = e->cfg->dry_run;
     const char *scope = "process";
     const char *why = NULL;
+    const struct tg_protect_extra extra = {e->cfg->protect_match, e->cfg->protect_name};
     enum tg_protect_state st;
     uint64_t start = tg_now_ns();
     uint64_t check_ns;
@@ -261,7 +263,7 @@ static enum try_result try_candidate(struct tg_engine *e, const struct tg_target
     if (tgt == NULL)
         return TRY_GONE; /* 샘플은 이 표로 만들었으므로 일어나지 않는다 */
 
-    st = tg_protect_process(e->proc_fd, c->pid, e->cfg->protect_match, NULL, 0);
+    st = tg_protect_process(e->proc_fd, c->pid, &extra, NULL, 0);
     if (st == TG_PROTECT_NO)
         gfd = open_group(e, c->pid, &why);
     /* 여기까지 살아 있으면 PID가 재사용되지 않았고, 위에서 읽은 것은 모두 이 프로세스의 것이다 */
