@@ -5,7 +5,7 @@
 #   make test            # 단위 테스트 (ASan/UBSan, 동적 링크). -j4를 주면 동시에 빌드하고 실행한다
 #   make test-tsan       # 스레드 데이터 경쟁 검사 (ThreadSanitizer)
 #   make lint            # cppcheck 정적 분석
-#   make test-verify     # VM 검사의 판정·보고 스크립트 시험 (VM 없이 돈다)
+#   make test-verify     # CI가 쓰는 스크립트 시험: VM 검사의 판정·보고, glibc 취약점 알림 (VM과 네트워크 없이 돈다)
 #
 # libc 선택: glibc·musl 두 빌드를 모두 지원하고, M3에서 실측해 기본값을 고른다.
 
@@ -122,6 +122,7 @@ run-tsan-daemon: $(TSBUILD)/thrash-guard tests/daemon_run.sh FORCE
 test-verify:
 	python3 verify/test_judge.py
 	python3 verify/test_report.py
+	python3 security/test_glibc_alert.py
 
 lint:
 	cppcheck --enable=warning,performance,portability --std=c11 --error-exitcode=1 \

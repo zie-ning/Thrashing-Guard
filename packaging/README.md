@@ -32,3 +32,45 @@ protect_match = redis-server.service, postgresql@*.service
 보호 명단은 이 데몬만 안다. 커널 OOM killer로부터도 지키려면 서비스 설정에 `OOMScoreAdjust=-1000`을 적는다. 데몬도 이 값을 보고 종료하지 않는다.
 스래싱 중 메모리가 쫓겨나지 않게 하는 `MemoryLow=`/`MemoryMin=`은 선택이다. VM 실험에서는 효과가 없었고 크기를 직접 정해야 하며 부모 slice까지 설정해야 해서 기본으로 권하지 않는다(설계: [docs/design/protection.md](../docs/design/protection.md) 2.2절).
 로그·관측 에이전트(journald, SSM Agent, CloudWatch Agent 등)는 환경마다 달라서 같은 방식으로 직접 작성한다.
+
+## 릴리스 파일로 설치하기
+
+[릴리스](https://github.com/zie-ning/Thrashing-Guard/releases)의 실행 파일은 glibc까지 정적 링크되어 있어 서버의 Ubuntu 버전과 관계없이 같은 파일을 쓴다(x86-64). 파일 이름 `thrash-guard-glibc-<버전>`은 들어 있는 glibc의 버전이다. 맨 위의 최신 버전을 쓴다.
+
+```bash
+# 릴리스 페이지에서 고른 파일의 주소
+url=https://github.com/zie-ning/Thrashing-Guard/releases/download/<태그>/thrash-guard-glibc-<버전>
+curl -fL -o thrash-guard "$url"
+sudo install -m 0755 thrash-guard /usr/local/sbin/thrash-guard
+sudo systemctl restart thrash-guard
+```
+
+처음 설치할 때는 마지막 줄 대신 [README](../README.md#설치와-설정)의 순서대로 설정 파일과 서비스 파일을 복사하고 시작한다. 서버가 여러 대면 한 대에 먼저 설치해 본다.
+
+## 릴리스 만들기
+
+`main`에 머지된 커밋에 `v`로 시작하는 태그를 올리면 GitHub Actions가 최신 glibc로 빌드하고, 단위 테스트와 VM 검증을 통과하면 릴리스를 만든다.
+
+```bash
+git fetch origin
+git tag v0.1.0 origin/main
+git push origin v0.1.0
+```
+
+태그는 `v1.2.3` 형태로 쓴다. glibc 수정판이 나오면 마지막 자리를 올려 자동으로 릴리스하기 때문이다.
+
+## glibc 취약점 알림
+
+glibc를 정적 링크하므로 **서버의 glibc를 업데이트해도 데몬에는 적용되지 않는다.** 그래서 GitHub Actions가 매일 최신 릴리스에 든 glibc의 취약점을 조회한다.
+
+| 상황 | 자동으로 하는 일 | 알림 | 사람이 할 일 |
+|---|---|---|---|
+| 수정판이 나왔다 | `main`을 새 glibc로 빌드·검증해 새 버전을 릴리스한다. 고친 공지는 릴리스 노트에 적는다 | 릴리스 메일 | 서버에 설치한다 |
+| 수정판이 나왔지만 빌드나 검증에 실패했다 | 릴리스하지 않는다 | `glibc-security` 이슈 | 원인을 보고 실패한 작업만 다시 실행한다 |
+| 수정판이 없고 심각도(Ubuntu 기준)가 high 이상이거나 미정이다 | 없음 | `glibc-security` 이슈 | 데몬이 영향을 받는지 확인한다 |
+
+- **메일을 받으려면** 저장소의 Watch에서 All Activity를 고르거나 Custom에서 Issues와 Releases를 고르고, GitHub 알림 설정에서 Watching의 Email을 켠다.
+- 자동 릴리스에는 이전 릴리스 뒤에 `main`에 머지된 변경도 함께 들어간다. 무엇이 들어갔는지는 릴리스 노트에 있다.
+- 같은 취약점은 다시 이슈로 알리지 않는다. 이슈를 닫아도 되지만, 삭제하면 기록이 없어져 다시 알린다.
+- 가장 최근 릴리스만 조회한다. 직접 빌드한 데몬이나 이전 릴리스를 쓰는 서버는 알 수 없다.
+- 공개 저장소에 60일 동안 활동이 없으면 GitHub이 정기 실행을 끈다. Actions 화면에서 다시 켠다.
