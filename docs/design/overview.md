@@ -50,7 +50,7 @@ flowchart TD
 
 **후보는 보호 대상이 아닌 모든 프로세스다.** cgroup이 앱마다 나뉘어 있지 않은 환경에서도 원인을 찾기 위해서다. 바꾼 이유와 자세한 규칙은 [process-target.md](process-target.md)에 있다.
 
-보호는 데몬이 직접 판단한다. systemd 본체와 기본 서비스, dbus, ssh는 내장 명단으로 지키고, 사용자가 지킬 서비스는 설정 `protect_match`에 더한다. `oom_score_adj=-1000`인 프로세스도 종료하지 않는다. 다른 프로세스의 설정은 바꾸지 않는다.
+보호는 데몬이 직접 판단한다. systemd 본체와 기본 서비스, dbus, ssh는 내장 명단으로 지키고, 사용자가 지킬 서비스는 설정 `protect_match`에, 서비스가 아닌 프로그램은 `protect_name`에 더한다([protect-name.md](protect-name.md)). `oom_score_adj=-1000`인 프로세스도 종료하지 않는다. 다른 프로세스의 설정은 바꾸지 않는다.
 
 1. **제외**: 보호 대상과 윈도가 덜 찬 후보. 보호 여부는 스캔마다, 그리고 종료 직전에 확인한다. 후보 표에는 `min_size_pct` 이상인 것만 담고, 담은 지 30초 안 된 후보는 유예한다. 1등이 유예 중이면 다른 후보를 대신 종료하지 않는다([candidate-table.md](candidate-table.md)). 유예로 기다리는 시간은 관찰마다 합쳐 30초를 넘지 않는다.
 2. **자격**: 최근 10초 최대 사용량(`/proc/<pid>/status`의 RssAnon)이 전체 메모리의 10% 이상이어야 한다. 미달이면 종료하지 않고 `no_culprit`으로 기록한다.
@@ -59,7 +59,7 @@ flowchart TD
 천천히 계속 늘어나는 프로세스(누수형)는 한꺼번에 키운 뒤 가만히 있는 프로세스보다 먼저 선택된다. 윈도 안에서 한꺼번에 늘어난 프로세스는 증가량이 크므로 역시 선택된다.
 
 **한계**: 데몬은 프로세스의 의도를 알 수 없다. 시작하며 늘어나는 중인 정상 앱은 선택될 수 있고(유예와 보호로 완화), 이미 많이 쥔 채 가만히 있는 프로세스는 증가 중인 후보가 없을 때만 선택된다.
-지켜야 할 앱은 `protect_match`로 지정해야 한다. 후보별 사용량과 증가량은 모두 로그에 남겨 규칙을 사후에 점검한다. 근거와 예시는 [victim-selection.md](victim-selection.md)에 있다.
+지켜야 할 앱은 `protect_match`나 `protect_name`으로 지정해야 한다. 후보별 사용량과 증가량은 모두 로그에 남겨 규칙을 사후에 점검한다. 근거와 예시는 [victim-selection.md](victim-selection.md)에 있다.
 
 ## 4. 어떻게 종료하나
 
@@ -155,7 +155,7 @@ flowchart TD
 | `src/daemon/engine` | 트리거·틱 처리: 샘플 → 판단 → 로그·종료 실행·정책 기록 | 완료 |
 | `src/daemon/loop` | 이벤트 루프: `poll`, `signalfd`, PSI 트리거 등록 | 완료 |
 | `src/daemon/match` | 서비스 이름 패턴(보호 명단) | 완료 |
-| `src/daemon/protect` | 보호 대상 판정(내장 명단, `protect_match`, `-1000`). 묶음 종료 전 하위 cgroup 확인 | 완료 |
+| `src/daemon/protect` | 보호 대상 판정(내장 명단, `protect_match`, `protect_name`, `-1000`). 묶음 종료 전 하위 cgroup 확인 | 완료 |
 | `src/daemon/envcheck` | 시작 시 환경 점검(cgroup v2, `/proc`, pidfd) | 완료 |
 | `src/daemon/main` | CLI, 설정 로드, 시작 순서와 정리 | 완료 |
 

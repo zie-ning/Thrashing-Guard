@@ -18,7 +18,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "protect.h"
 #include "tg_test.h"
+
+/* 설정으로 더한 보호 명단이 없다 */
+static const struct tg_protect_extra FP_NO_EXTRA __attribute__((unused)) = {"", ""};
 
 static inline void fp_write(const char *path, const char *text)
 {
@@ -109,6 +113,14 @@ static inline void fp_cgroup(const char *dir, long pid, const char *cg)
     fp_file(dir, pid, "cgroup", v);
 }
 
+static inline void fp_comm(const char *dir, long pid, const char *comm)
+{
+    char v[64];
+
+    snprintf(v, sizeof(v), "%s\n", comm);
+    fp_file(dir, pid, "comm", v);
+}
+
 static inline void fp_adj(const char *dir, long pid, int adj)
 {
     char v[16];
@@ -124,6 +136,7 @@ static inline void fp_proc(const char *dir, long pid, const char *comm, long ano
     snprintf(p, sizeof(p), "%s/%ld", dir, pid);
     mkdir(p, 0700);
     fp_status(dir, pid, comm, anon_kib);
+    fp_comm(dir, pid, comm);
     fp_cgroup(dir, pid, cg);
     fp_adj(dir, pid, adj);
 }

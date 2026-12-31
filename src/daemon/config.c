@@ -62,6 +62,7 @@ struct field {
  */
 static const struct field fields[] = {
     F_STR(protect_match, TG_CFG_MATCH_CAP - 1),
+    F_STR(protect_name, TG_CFG_MATCH_CAP - 1),
     F_U32(trigger_stall_us, 1, 10000000),
     F_U32(trigger_window_us, 500000, 10000000),
     F_U32(full_pct, 1, 100),
@@ -346,6 +347,12 @@ int tg_config_validate(const struct tg_config *cfg, struct tg_cfg_err *err)
     if (cfg->protect_match[0] != '\0' && !tg_match_valid(cfg->protect_match)) {
         set_key(err, "protect_match", strlen("protect_match"));
         return fail(err, -EINVAL, "비어 있거나 쉼표로 구분한 이름 패턴이어야 한다(빈 패턴, '/', 127자 초과는 안 된다)");
+    }
+    if (cfg->protect_name[0] != '\0' && !tg_match_comm_valid(cfg->protect_name)) {
+        set_key(err, "protect_name", strlen("protect_name"));
+        return fail(err, -EINVAL,
+                    "쉼표로 구분한 프로세스 이름이어야 한다. 커널이 이름을 15바이트까지만 보여 주므로 더 길면 앞 15바이트만 "
+                    "적는다('*'만 있는 패턴, 빈 패턴, '/'는 안 된다)");
     }
     if (cfg->log_path[0] != '\0' && !path_is_clean_absolute(cfg->log_path)) {
         set_key(err, "log_path", strlen("log_path"));

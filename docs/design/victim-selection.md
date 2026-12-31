@@ -98,7 +98,7 @@ PSI는 "누가 메모리 때문에 **멈췄는가**"를 잰다. 압력을 만든
 | Facebook oomd | 크기 비율 → 증가율 → 크기의 3계층 (압력·swap·IO·`pgscan` 선택 플러그인도 있음) | cgroup | xattr prefer/avoid, 보호량을 뺀 유효 사용량 |
 | earlyoom | `oom_score` 최대 (동률이면 RSS) | 프로세스 | 이름 정규식으로 ±300, `oom_score_adj=-1000`은 제외 |
 | nohang | `oom_score` + 정규식 보정 | 프로세스 | 설정의 정규식 8종 |
-| 이 프로젝트 | 증가량 우선, 없으면 최대 사용량 (보호 제외, 자격 하한) | 프로세스(`memory.oom.group=1`이면 cgroup) | 내장 명단, `protect_match`, `oom_score_adj=-1000`(보호) |
+| 이 프로젝트 | 증가량 우선, 없으면 최대 사용량 (보호 제외, 자격 하한) | 프로세스(`memory.oom.group=1`이면 cgroup) | 내장 명단, `protect_match`, `protect_name`, `oom_score_adj=-1000`(보호) |
 
 조사한 범위(README, 문서, 일부 소스)에서 확인한 내용이며, 자세한 조사는 [related-work.md](../reports/related-work.md)에 있다. oomd는 GPL-2.0이므로 코드를 가져오지 않고 아이디어만 참고한다.
 

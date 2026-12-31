@@ -30,7 +30,7 @@
 
    <img src="docs/images/victim-selection-flow.png" alt="종료 프로세스 선택 흐름도: 보호 대상과 메모리 10% 미만인 프로세스를 빼고, 증가량이 가장 큰 프로세스를 고르거나 늘어난 것이 없으면 사용량이 가장 큰 프로세스를 고른다. 함께 종료하도록 묶인 cgroup에 속하면 cgroup 전체를, 아니면 그 프로세스 하나만 종료한다" width="520">
 
-4. **보호:** systemd 본체와 systemd 기본 서비스, dbus, ssh는 데몬에 내장된 명단으로 보호한다. 지킬 서비스는 설정 `protect_match`에 이름을 적어 더한다. `oom_score_adj`가 -1000인 프로세스도 종료하지 않는다. 다른 프로세스의 설정은 바꾸지 않는다. 보호 여부는 종료 직전에 다시 확인하고, 확인하지 못하면 종료하지 않는다([자세한 규칙](docs/design/process-target.md#4-보호)). 데몬 자신은 `mlockall`로 메모리를 고정하고, 초기화 후에는 메모리를 할당하지 않는다. 판단하는 메인 스레드는 스캔과 로그 쓰기를 다른 스레드에 맡겨 스래싱 중에도 기다리지 않는다.
+4. **보호:** systemd 본체와 systemd 기본 서비스, dbus, ssh는 데몬에 내장된 명단으로 보호한다. 지킬 서비스는 설정 `protect_match`에 이름을 적어 더하고, 서비스가 아닌 프로그램은 `protect_name`에 프로세스 이름을 적는다. `oom_score_adj`가 -1000인 프로세스도 종료하지 않는다. 다른 프로세스의 설정은 바꾸지 않는다. 보호 여부는 종료 직전에 다시 확인하고, 확인하지 못하면 종료하지 않는다([자세한 규칙](docs/design/process-target.md#4-보호)). 데몬 자신은 `mlockall`로 메모리를 고정하고, 초기화 후에는 메모리를 할당하지 않는다. 판단하는 메인 스레드는 스캔과 로그 쓰기를 다른 스레드에 맡겨 스래싱 중에도 기다리지 않는다.
 
 설계 문서는 [docs/design/](docs/design/)에 있다.
 
@@ -92,4 +92,4 @@ sudo journalctl -u thrash-guard -f
 
 서비스는 **실제 종료 모드**로 시작하므로, 조건이 맞으면 후보를 바로 종료한다. 이미 켠 뒤에 판단만 보려면 위의 `sed` 명령을 실행하고 `sudo systemctl daemon-reload && sudo systemctl restart thrash-guard`를 실행한다. 실제 종료로 돌아갈 때는 `--dry-run`을 `--no-dry-run`으로 되돌리고 같은 명령을 실행한다.
 
-**전체 메모리의 10% 이상을 쓰는 모든 프로세스가 종료 후보다.** 지켜야 할 큰 앱(DB 등)은 시작하기 전에 설정 파일의 `protect_match`에 적는다. 종료 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.
+**전체 메모리의 10% 이상을 쓰는 모든 프로세스가 종료 후보다.** 지켜야 할 큰 앱(DB 등)은 시작하기 전에 설정 파일의 `protect_match`(서비스 이름)나 `protect_name`(프로세스 이름)에 적는다. 종료 범위와 필수 프로세스 보호 설정은 [packaging/README.md](packaging/README.md)를 따른다.

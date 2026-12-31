@@ -64,7 +64,7 @@ static void put_unit(char *unit, size_t cap, const char *name)
     }
 }
 
-bool tg_protect_path(const char *path, size_t len, const char *extra, char *unit, size_t unit_cap)
+bool tg_protect_path(const char *path, size_t len, const char *match, char *unit, size_t unit_cap)
 {
     const char *end = path + len;
     char name[NAME_CAP];
@@ -87,7 +87,7 @@ bool tg_protect_path(const char *path, size_t len, const char *extra, char *unit
 
     if (in_system && tg_match_name(TG_PROTECT_BUILTIN, name))
         return true;
-    return tg_match_name(extra, name);
+    return tg_match_name(match, name);
 }
 
 bool tg_cgroup_path(const char *buf, size_t len, const char **path, size_t *plen)
@@ -110,8 +110,26 @@ bool tg_cgroup_path(const char *buf, size_t len, const char **path, size_t *plen
     return false;
 }
 
-enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const char *extra, char *unit,
-                                         size_t unit_cap)
+/* 이름은 파일에 적힌 그대로 비교한다. 후보 표의 comm은 로그용으로 글자를 바꾼 것이라 쓰지 않는다 */
+static enum tg_protect_state protect_by_name(int proc_fd, uint64_t pid, const char *names)
+{
+    char buf[64]; /* 이름은 최대 15바이트와 개행이다 */
+    size_t len = 0;
+    int rc;
+
+    if (names[0] == '\0')
+        return TG_PROTECT_NO;
+    rc = tg_proc_read(proc_fd, pid, "comm", buf, sizeof(buf), &len);
+    if (rc != 0)
+        return tg_proc_gone(rc) ? TG_PROTECT_GONE : TG_PROTECT_UNKNOWN;
+    if (len == 0 || buf[len - 1] != '\n')
+        return TG_PROTECT_UNKNOWN;
+    buf[len - 1] = '\0';
+    return tg_match_name(names, buf) ? TG_PROTECT_YES : TG_PROTECT_NO;
+}
+
+enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const struct tg_protect_extra *extra,
+                                         char *unit, size_t unit_cap)
 {
     char buf[CGROUP_BUF];
     const char *path;
@@ -130,7 +148,7 @@ enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const char *
         return tg_proc_gone(rc) ? TG_PROTECT_GONE : TG_PROTECT_UNKNOWN;
     if (!tg_cgroup_path(buf, len, &path, &plen))
         return TG_PROTECT_UNKNOWN;
-    if (tg_protect_path(path, plen, extra, unit, unit_cap))
+    if (tg_protect_path(path, plen, extra->match, unit, unit_cap))
         return TG_PROTECT_YES;
 
     rc = tg_proc_read(proc_fd, pid, "oom_score_adj", buf, sizeof(buf), &len);
@@ -138,7 +156,9 @@ enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const char *
         return tg_proc_gone(rc) ? TG_PROTECT_GONE : TG_PROTECT_UNKNOWN;
     if (!tg_parse_small_int(buf, len, &adj))
         return TG_PROTECT_UNKNOWN;
-    return adj == OOM_ADJ_PROTECTED ? TG_PROTECT_YES : TG_PROTECT_NO;
+    if (adj == OOM_ADJ_PROTECTED)
+        return TG_PROTECT_YES;
+    return protect_by_name(proc_fd, pid, extra->name);
 }
 
 /* ---------- 묶음 확인 ---------- */
@@ -146,7 +166,7 @@ enum tg_protect_state tg_protect_process(int proc_fd, uint64_t pid, const char *
 struct walk {
     int proc_fd;
     uint64_t want_pid;
-    const char *extra;
+    const struct tg_protect_extra *extra;
     uint64_t deadline_ns;
     bool saw_want;
 };
@@ -259,8 +279,8 @@ static enum tg_protect_state walk_dir(struct walk *w, int dfd, int depth)
     return r;
 }
 
-enum tg_protect_state tg_protect_cgroup(int proc_fd, int cg_fd, uint64_t want_pid, const char *extra,
-                                        uint64_t deadline_ns)
+enum tg_protect_state tg_protect_cgroup(int proc_fd, int cg_fd, uint64_t want_pid,
+                                        const struct tg_protect_extra *extra, uint64_t deadline_ns)
 {
     struct walk w = {.proc_fd = proc_fd, .want_pid = want_pid, .extra = extra, .deadline_ns = deadline_ns};
     enum tg_protect_state r = walk_dir(&w, cg_fd, 0);

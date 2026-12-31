@@ -101,6 +101,8 @@ conf 'no_such_key = 1'
 refuse '모르는 설정 키' 3 'no_such_key' --config "$D/conf"
 conf 'log_path = relative/path'
 refuse '잘못된 설정 값' 3 'log_path' --config "$D/conf"
+conf 'protect_name = my-very-long-server'
+refuse '너무 긴 프로세스 이름' 3 '15바이트' --config "$D/conf"
 conf 'target_match = docker-*.scope'
 refuse '없어진 설정 키' 3 'protect_match에 적는다' --config "$D/conf" --no-dry-run
 
@@ -118,6 +120,11 @@ conf "$W"
 run_stop 'dry-run과 SIGTERM' TERM "$D/out" 'protect builtin=systemd-*.service' --config "$D/conf" --dry-run
 conf "$W" "log_path = $D/log" 'protect_match = redis-server.service, pg@*.service'
 run_stop '로그 파일과 SIGINT' INT "$D/log" 'protect extra=redis-server.service, pg@*.service' --config "$D/conf"
+conf "$W" 'protect_name = myserver, worker-*'
+run_stop '프로세스 이름 명단' TERM "$D/out" 'protect name=myserver, worker-*' --config "$D/conf"
+# 공백이 로그 한 줄보다 길게 이어져도 명단을 나눠 남기고 시작한다
+conf "$W" "protect_match = a.service$(printf '%300s' ''), b.service"
+run_stop '공백이 긴 명단' TERM "$D/out" ', b.service' --config "$D/conf"
 
 echo "검사 ${checks}개, 실패 ${failed}개"
 [ "$failed" -eq 0 ]

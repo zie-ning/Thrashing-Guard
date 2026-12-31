@@ -52,6 +52,7 @@ static void print_config(const struct tg_config *c, bool foreground)
             "  모드: %s%s\n"
             "  보호(기본): %s\n"
             "  보호(protect_match): %s\n"
+            "  보호(protect_name): %s\n"
             "  trigger: full %u/%u us\n"
             "  판단: 최근 %u초 평균 full >= %u%% (샘플 %u ms, %u칸)\n"
             "  io 경로: 평균 io full >= %u%% 이고 가용 메모리 <= %u%% (0이면 끔)\n"
@@ -61,6 +62,7 @@ static void print_config(const struct tg_config *c, bool foreground)
             c->dry_run ? "dry-run (종료하지 않음)" : "실제 종료",
             foreground ? ", foreground" : "", TG_PROTECT_BUILTIN,
             c->protect_match[0] != '\0' ? c->protect_match : "없음",
+            c->protect_name[0] != '\0' ? c->protect_name : "없음",
             (unsigned)c->trigger_stall_us, (unsigned)c->trigger_window_us,
             (unsigned)c->sustain_sec, (unsigned)c->full_pct, (unsigned)c->sample_interval_ms,
             (unsigned)tg_config_window_samples(c), (unsigned)c->io_full_pct, (unsigned)c->io_mem_avail_pct,
@@ -119,31 +121,28 @@ static int read_min_bytes(uint32_t pct, uint64_t *out)
     return 0;
 }
 
-/* 보호 명단을 남긴다. 추가 명단은 한 줄에 다 들어가지 않을 수 있어 쉼표에서 나눈다. */
-static void log_protect_list(const char *extra)
+/* 보호 명단을 남긴다. 한 줄에 다 들어가지 않을 수 있어 쉼표에서 나눈다. */
+static void log_protect_list(const char *key, const char *extra)
 {
     struct tg_buf b;
 
-    if (tg_log_begin(&g_log, TG_LOG_INFO, &b)) {
-        tg_buf_str(&b, "protect");
-        tg_buf_kv_str(&b, "builtin", TG_PROTECT_BUILTIN);
-        tg_log_end(&g_log, &b);
-    }
     while (*extra != '\0') {
         char part[200];
         size_t n = strlen(extra);
 
         if (n >= sizeof(part)) {
             n = sizeof(part) - 1;
-            while (extra[n - 1] != ',') /* 패턴은 최대 127자라 항상 쉼표가 있다 */
+            while (n > 0 && extra[n - 1] != ',')
                 n--;
+            if (n == 0) /* 공백이 길게 이어지면 쉼표가 없을 수 있다 */
+                n = sizeof(part) - 1;
         }
         memcpy(part, extra, n);
         part[n] = '\0';
         extra += n;
         if (tg_log_begin(&g_log, TG_LOG_INFO, &b)) {
             tg_buf_str(&b, "protect");
-            tg_buf_kv_str(&b, "extra", part);
+            tg_buf_kv_str(&b, key, part);
             tg_log_end(&g_log, &b);
         }
     }
@@ -152,6 +151,7 @@ static void log_protect_list(const char *extra)
 /* 데몬 본체. 시작 단계의 오류는 stderr로 알리고 시작을 거부한다. */
 static int run_daemon(const struct tg_config *cfg)
 {
+    const struct tg_protect_extra extra = {cfg->protect_match, cfg->protect_name};
     struct tg_selfprot_opts sp;
     struct tg_selfprot_result spr;
     struct tg_loop_fds fds;
@@ -191,7 +191,7 @@ static int run_daemon(const struct tg_config *cfg)
         goto fail_log;
     }
 
-    rc = tg_scanner_start(&g_scanner, "/proc", cfg->protect_match, min_bytes, SCAN_INTERVAL_MS);
+    rc = tg_scanner_start(&g_scanner, "/proc", &extra, min_bytes, SCAN_INTERVAL_MS);
     if (rc != 0) {
         fprintf(stderr, "thrash-guard: 스캔 스레드를 시작할 수 없다: %s\n", strerror(-rc));
         goto fail_log;
@@ -234,7 +234,9 @@ static int run_daemon(const struct tg_config *cfg)
         goto fail_engine;
     }
 
-    log_protect_list(cfg->protect_match);
+    log_protect_list("builtin", TG_PROTECT_BUILTIN);
+    log_protect_list("extra", cfg->protect_match);
+    log_protect_list("name", cfg->protect_name);
     log_msg(TG_LOG_INFO, cfg->dry_run ? "start mode=dry-run" : "start mode=kill");
 
     fds.sig_fd = sig_fd;

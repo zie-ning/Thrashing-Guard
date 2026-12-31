@@ -66,11 +66,30 @@ static void test_valid(void)
     TG_CHECK(tg_match_valid(longp)); /* 상한 길이는 허용한다 */
 }
 
+/* 프로세스 이름은 15바이트까지만 보이므로 '*'를 뺀 글자를 센다 */
+static void test_comm_valid(void)
+{
+    TG_CHECK(tg_match_comm_valid("myserver, worker-*"));
+    TG_CHECK(tg_match_comm_valid("my app"));
+    TG_CHECK(tg_match_comm_valid("123456789012345"));
+    TG_CHECK(!tg_match_comm_valid("1234567890123456"));
+    TG_CHECK(tg_match_comm_valid("*123456789012345*"));
+    TG_CHECK(!tg_match_comm_valid("12345678*90123456"));
+    TG_CHECK(!tg_match_comm_valid("가나다라마바")); /* 6글자지만 18바이트다 */
+    TG_CHECK(!tg_match_comm_valid("*"));
+    TG_CHECK(!tg_match_comm_valid("a, **"));
+    TG_CHECK(!tg_match_comm_valid("/usr/bin/app"));
+    TG_CHECK(!tg_match_comm_valid("a,,b"));
+    TG_CHECK(!tg_match_comm_valid(""));
+    TG_CHECK(!tg_match_comm_valid(NULL));
+}
+
 int main(void)
 {
     TG_RUN(test_glob);
     TG_RUN(test_list);
     TG_RUN(test_null_matches_all);
     TG_RUN(test_valid);
+    TG_RUN(test_comm_valid);
     return tg_test_finish();
 }

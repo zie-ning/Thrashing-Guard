@@ -136,15 +136,16 @@ void tg_scanner_set_min_bytes(struct tg_scanner *s, uint64_t min_bytes)
     atomic_store(&s->min_bytes, min_bytes);
 }
 
-int tg_scanner_start(struct tg_scanner *s, const char *proc_path, const char *protect_match,
-                     uint64_t min_bytes, uint32_t interval_ms)
+int tg_scanner_start(struct tg_scanner *s, const char *proc_path,
+                     const struct tg_protect_extra *extra, uint64_t min_bytes, uint32_t interval_ms)
 {
     pthread_attr_t attr;
-    size_t plen = strlen(protect_match);
+    size_t match_len = strlen(extra->match);
+    size_t name_len = strlen(extra->name);
     int rc;
 
     s->started = false; /* 시작에 실패한 뒤 tg_scanner_stop을 불러도 안전하도록 가장 먼저 */
-    if (plen >= sizeof(s->protect_match) || interval_ms == 0)
+    if (match_len >= sizeof(s->protect_match) || name_len >= sizeof(s->protect_name) || interval_ms == 0)
         return -EINVAL;
 
     memset(&s->thread, 0, sizeof(s->thread));
@@ -162,9 +163,10 @@ int tg_scanner_start(struct tg_scanner *s, const char *proc_path, const char *pr
     atomic_init(&s->max_scan_us, 0);
     s->proc_fd = -1;
     s->wake_fd = -1;
-    memcpy(s->protect_match, protect_match, plen + 1);
-    s->tbl[0].protect_match = s->protect_match;
-    s->tbl[1].protect_match = s->protect_match;
+    memcpy(s->protect_match, extra->match, match_len + 1);
+    memcpy(s->protect_name, extra->name, name_len + 1);
+    s->tbl[0].extra = (struct tg_protect_extra){s->protect_match, s->protect_name};
+    s->tbl[1].extra = s->tbl[0].extra;
     s->interval_ms = interval_ms;
 
     s->proc_fd = open(proc_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);

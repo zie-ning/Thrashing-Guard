@@ -41,6 +41,7 @@ struct tg_scanner {
     pthread_t thread;
     bool started;
     char protect_match[TG_CFG_MATCH_CAP]; /* 추가 보호 명단 복사본. 두 표가 이것을 가리킨다 */
+    char protect_name[TG_CFG_MATCH_CAP];
     uint32_t interval_ms; /* 관찰 중 스캔이 끝난 뒤 다음 스캔까지의 간격 */
     int proc_fd; /* /proc 디렉터리. 스캔 스레드만 쓴다 */
     int wake_fd; /* 메인이 관찰 시작과 종료를 알리는 eventfd */
@@ -48,11 +49,11 @@ struct tg_scanner {
 
 /*
  * 빈 표로 스레드를 시작한다. 스캔은 하지 않는다. proc_path는 보통 "/proc"이고 테스트에서 바꾼다.
- * protect_match는 추가 보호 명단("" 가능), min_bytes는 표에 새로 담을 최소 RssAnon이다(0이면 크기를 보지 않는다).
+ * extra는 추가 보호 명단(복사한다), min_bytes는 표에 새로 담을 최소 RssAnon이다(0이면 크기를 보지 않는다).
  * 실패하면 음수 errno이고 아무것도 열려 있지 않다.
  */
-int tg_scanner_start(struct tg_scanner *s, const char *proc_path, const char *protect_match,
-                     uint64_t min_bytes, uint32_t interval_ms);
+int tg_scanner_start(struct tg_scanner *s, const char *proc_path,
+                     const struct tg_protect_extra *extra, uint64_t min_bytes, uint32_t interval_ms);
 
 /* 다음 스캔부터 쓸 최소 크기를 바꾼다. 실행 중 MemTotal이 바뀌어도 judge의 크기 자격과 맞게 한다. */
 void tg_scanner_set_min_bytes(struct tg_scanner *s, uint64_t min_bytes);

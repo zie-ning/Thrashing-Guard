@@ -26,7 +26,7 @@
 #include <stdint.h>
 
 #define TG_CFG_PATH_CAP 256        /* 경로 문자열 용량(NUL 포함) */
-#define TG_CFG_MATCH_CAP 512      /* protect_match 문자열 용량(NUL 포함) */
+#define TG_CFG_MATCH_CAP 512      /* protect_match, protect_name 문자열 용량(NUL 포함) */
 #define TG_MAX_WINDOW_SAMPLES 256 /* 지속 판단 고정 배열의 최대 칸 수. 후보 32개 x 2배열이 mlock되므로 작게 둔다 */
 
 struct tg_config {
@@ -35,6 +35,7 @@ struct tg_config {
      * 이 값으로 지울 수 없다(docs/design/process-target.md 4절).
      */
     char protect_match[TG_CFG_MATCH_CAP];
+    char protect_name[TG_CFG_MATCH_CAP]; /* 프로세스 이름으로 적는 보호 명단(docs/design/protect-name.md) */
 
     /* 커널 PSI 트리거: window_us 동안 stall_us 이상 멈추면 깨운다 */
     uint32_t trigger_stall_us;

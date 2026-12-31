@@ -21,6 +21,7 @@ Thrash Guard의 문서 색인이다. 처음 읽는다면 **plan, design, validat
 | [design/log-ringbuffer.md](design/log-ringbuffer.md) | 로그 링버퍼와 기록 스레드 |
 | [design/process-kill.md](design/process-kill.md) | 이전 방식(cgroup을 먼저 고르기)의 설계와 실측: 피해 범위, 지표를 고른 이유, Kubernetes를 뺀 이유 |
 | [design/process-target.md](design/process-target.md) | 종료 대상을 프로세스 단위로 고르기: 바꾼 이유, 순위, 내장 보호 명단, 종료 횟수, VM 확인, 한계 |
+| [design/protect-name.md](design/protect-name.md) | 프로세스 이름으로 보호하기: 서비스가 아닌 프로그램을 보호하는 `protect_name`, 이름을 고른 이유, 한계 |
 
 ## 검증: 어떻게 확인하는가
 
